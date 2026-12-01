@@ -19,7 +19,10 @@ Market making across centralized and decentralized venues requires:
 
 Aegis addresses this with a pipeline architecture where each stage is a separate crate, all inter-component communication flows through typed bounded event buses, and the backtest runner replays identical inputs to byte-identical outputs.
 
-## Status
+## Shipping phase: Beta
+
+Aegis is shipping as a beta for evaluation through paper trading and
+backtesting. Live trading remains disabled.
 
 Features marked **[IMPLEMENTED]** are working and tested. Features marked **[PLANNED]** are designed but not yet built.
 
