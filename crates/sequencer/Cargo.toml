@@ -10,7 +10,6 @@ lq-types = { path = "../types" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-tracing = { workspace = true }
 uuid = { workspace = true }
 rust_decimal = { workspace = true }
 sha2 = { workspace = true }

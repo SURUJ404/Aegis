@@ -55,12 +55,7 @@ impl TxReconciler {
         }
     }
 
-    pub fn on_submit(
-        &mut self,
-        intent_id: uuid::Uuid,
-        result: &SubmitResult,
-        now_ms: u64,
-    ) {
+    pub fn on_submit(&mut self, intent_id: uuid::Uuid, result: &SubmitResult, now_ms: u64) {
         if let Some(sig) = &result.tx_signature {
             let tx = ReconciledTx {
                 tx_signature: sig.clone(),
@@ -149,7 +144,10 @@ impl TxReconciler {
         while self.pending.len() > self.max_pending {
             if let Some((oldest_sig, mut tx)) = self.pending.pop_first() {
                 tx.status = TxStatus::Expired;
-                warn!(sig = oldest_sig, "transaction evicted (max pending exceeded)");
+                warn!(
+                    sig = oldest_sig,
+                    "transaction evicted (max pending exceeded)"
+                );
                 expired.push(tx);
             }
         }
@@ -157,7 +155,9 @@ impl TxReconciler {
     }
 
     pub fn get(&self, signature: &str) -> Option<&ReconciledTx> {
-        self.pending.get(signature).or_else(|| self.confirmed.get(signature))
+        self.pending
+            .get(signature)
+            .or_else(|| self.confirmed.get(signature))
     }
 
     pub fn pending_count(&self) -> usize {

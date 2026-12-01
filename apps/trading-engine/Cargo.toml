@@ -23,6 +23,7 @@ lq-telemetry = { path = "../../crates/telemetry" }
 lq-persistence = { path = "../../crates/persistence" }
 lq-api = { path = "../../crates/api" }
 lq-sequencer = { path = "../../crates/sequencer" }
+lq-solana-mempool = { path = "../../crates/solana/mempool" }
 tokio = { workspace = true }
 tracing = { workspace = true }
 anyhow = { workspace = true }

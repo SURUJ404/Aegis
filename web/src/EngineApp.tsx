@@ -1,34 +1,59 @@
-import { useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import type { CSSProperties, PointerEvent as RPE } from "react";
-import { killSwitch, postControl, startPolling } from "./api";
+import { apiUrl, killSwitch, postControl, setApiToken, startPolling, websocketUrl } from "./api";
 import { useOrderBookStream } from "./hooks/useOrderBookStream";
 import type { BookResponse, Snapshot } from "./types";
 import { createSim, viewOf, type Entry, type Lvl, type Side } from "./sim";
 import { liveView } from "./live";
+import SolanaMempool from "./SolanaMempool";
 
 const demo = new URLSearchParams(location.search).has("demo");
-const sim = demo ? createSim() : null;
+const demoSims = {
+  BTC: createSim(),
+  SOL: createSim({ seed: 47, initialPrice: 150, tick: 0.01 }),
+};
+type MarketKey = keyof typeof demoSims;
+const isMarketSymbol = (symbol: string, base: string) =>
+  symbol.toUpperCase().replace(/[^A-Z0-9]/g, "").startsWith(base);
 const f = (n: number | null, d = 1) => (n === null ? "–" : n.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d }));
 const ns = (v: number) => (v <= 0 ? "–" : v < 1_000 ? `${v}ns` : v < 1_000_000 ? `${(v / 1_000).toFixed(1)}µs` : `${(v / 1_000_000).toFixed(2)}ms`);
 const css = (n: string) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
-const color = (s: Side) => `var(--${s === "b" ? "bid" : "ask"})`;
 
 export default function EngineApp() {
   const [, bump] = useReducer((x: number) => x + 1, 0);
+  const [selectedMarket, setSelectedMarket] = useState<MarketKey>("BTC");
+  const sim = demo ? demoSims[selectedMarket] : null;
   const [P, setPRaw] = useState(sim ? sim.log.length : 0);
+  const playhead = sim ? Math.min(P, sim.log.length) : P;
   const [follow, setFollow] = useState(true);
   const [snap, setSnap] = useState<Snapshot | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [tab, setTab] = useState<"log" | "fills" | "mine">("log");
+  const [mobileTab, setMobileTab] = useState<"book" | "trade" | "positions" | "telemetry">("book");
+  const [priceHistory, setPriceHistory] = useState<number[]>([]);
   const [side, setSide] = useState<Side>("b");
   const [px, setPx] = useState(""), [q, setQ] = useState("0.10"), [tif, setTif] = useState("GTC"), [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
+  const [unlock, setUnlock] = useState(false);
+  const [tokenDraft, setTokenDraft] = useState("");
+  const [solanaMempool, setSolanaMempool] = useState(false);
+  const handleUnauthorized = useCallback(() => setUnlock(true), []);
   const cv = useRef<HTMLCanvasElement>(null), pRef = useRef(P), followRef = useRef(true);
-  pRef.current = P;
+  pRef.current = playhead;
   followRef.current = follow;
   const len = sim ? sim.log.length : snap?.log?.head ?? 0;
   const st = snap?.state ?? null;
-  const stream = useOrderBookStream("/api/v1/stream", "/healthz");
+  const btcMarket = st?.market_state.find((m) => isMarketSymbol(m.symbol, "BTC"));
+  const solMarket = st?.market_state.find((m) => isMarketSymbol(m.symbol, "SOL"));
+  const market = selectedMarket === "SOL" ? solMarket : btcMarket;
+  const selectedSymbol = market?.symbol;
+  const stream = useOrderBookStream(websocketUrl("/api/v1/stream"), apiUrl("/healthz"));
+
+  useEffect(() => {
+    setPRaw(sim?.log.length ?? 0);
+    setFollow(true);
+    setPriceHistory([]);
+  }, [selectedMarket, sim]);
 
   // Scrub to `p`; parking on the head resumes following the live log.
   const setP = (p: number) => {
@@ -49,9 +74,13 @@ export default function EngineApp() {
         setErr(null);
         if (followRef.current) setPRaw(s.log?.head ?? 0);
       },
-      setErr,
+      (error) => {
+        setErr(error);
+        if (error.includes("401")) setUnlock(true);
+      },
+      selectedSymbol,
     );
-  }, []);
+  }, [sim, selectedSymbol]);
 
   // A control answer clears itself after a few seconds. One timer per message:
   // setting a new one re-arms it, so an earlier message's timer can never wipe
@@ -63,15 +92,29 @@ export default function EngineApp() {
   }, [msg]);
 
   const liveBook: BookResponse | null =
-    !sim && snap && stream.mode === "LIVE_RUST_ENGINE" && stream.bids.length
+    !sim && snap && selectedSymbol === snap.state.market_state[0]?.symbol && stream.mode === "LIVE_RUST_ENGINE" && stream.bids.length
       ? {
           seq: snap.book?.seq ?? 0,
           bids: stream.bids.map((l) => ({ price: String(l.price), qty: String(l.size) })),
           asks: stream.asks.map((l) => ({ price: String(l.price), qty: String(l.size) })),
         }
-      : snap?.book ?? null;
-  const v = sim ? viewOf(sim, P) : snap ? liveView(snap.state, liveBook, snap.log, follow ? null : P) : null;
-  const live = sim ? P === len : follow, canTrade = !!sim && live;
+      : snap && snap.bookSymbol === selectedSymbol ? snap.book : null;
+  const v = sim
+    ? viewOf(sim, playhead)
+    : snap
+        ? liveView(snap.state, liveBook, snap.log, follow ? null : P, selectedSymbol, selectedSymbol === snap.state.market_state[0]?.symbol)
+        : null;
+  const live = sim ? playhead === len : follow, canTrade = !!sim && live;
+  const marketPositions = st?.positions.filter((position) => !market || position.symbol === market.symbol) ?? [];
+
+  useEffect(() => {
+    if (v?.mid == null || !Number.isFinite(v.mid)) return;
+    const mid = v.mid;
+    setPriceHistory((history) => {
+      if (history[history.length - 1] === mid) return history;
+      return [...history.slice(-47), mid];
+    });
+  }, [v?.mid]);
 
   useEffect(() => {
     const c = cv.current; if (!c || !v) return;
@@ -83,7 +126,7 @@ export default function EngineApp() {
       x.fillStyle = css(k === "b" ? "--bid" : k === "a" ? "--ask" : k === "x" ? "--mute" : "--ink");
       x.fillRect(i * w, r.height * (1 - h), Math.max(1, w - 0.6), r.height * h);
     });
-    x.fillStyle = css("--ink"); x.fillRect(Math.max(0, Math.min(r.width - 2, (P - off) * w - 1)), 0, 2, r.height);
+    x.fillStyle = css("--ink"); x.fillRect(Math.max(0, Math.min(r.width - 2, (playhead - off) * w - 1)), 0, 2, r.height);
   });
 
   const at = (e: RPE<HTMLCanvasElement>) => {
@@ -102,19 +145,28 @@ export default function EngineApp() {
     setBusy(true);
     postControl(action)
       .then((r) => setMsg(r.accepted ? `${action}: ${r.message}` : `${action} failed: ${r.message}`))
-      .catch((e) => setMsg(`${action} failed: ${e instanceof Error ? e.message : String(e)}`))
+      .catch((e) => {
+        const message = e instanceof Error ? e.message : String(e);
+        if (message.includes("401")) setUnlock(true);
+        setMsg(`${action} failed: ${message}`);
+      })
       .finally(() => setBusy(false));
   };
   const kill = (halted: boolean) => {
     if (sim) { sim.push({ t: "kill", on: !sim.hs.halted, own: true }); setP(sim.log.length); return; }
     // The engine clears the halt on `reset`; there is no separate release.
     if (halted) { control("reset"); return; }
+    if (!window.confirm("Emergency stop: halt strategy execution immediately?")) return;
     const reason = window.prompt("Kill switch reason:");
     if (reason === null) return;
     setBusy(true);
     killSwitch(reason)
       .then((r) => setMsg(`kill: ${r.message}`))
-      .catch((e) => setMsg(`kill failed: ${e instanceof Error ? e.message : String(e)}`))
+      .catch((e) => {
+        const message = e instanceof Error ? e.message : String(e);
+        if (message.includes("401")) setUnlock(true);
+        setMsg(`kill failed: ${message}`);
+      })
       .finally(() => setBusy(false));
   };
   const rows = (ls: Lvl[], s: Side, max: number) => {
@@ -122,78 +174,184 @@ export default function EngineApp() {
     return ls.map((l) => { c += l.q; return (
       <div key={l.px} className={`row ${s} num${l.own ? " own" : ""}`} style={{ "--w": `${(c / max) * 100}%` } as CSSProperties}
         onClick={() => { setPx(String(l.px)); setSide(s === "a" ? "b" : "a"); }}>
-        <span>{f(l.px)}</span><span>{f(l.q, 2)}</span><span>{f(c, 2)}</span>
+        <span>{f(l.px, priceDigits)}</span><span>{f(l.q, 2)}</span><span>{f(c, 2)}</span>
       </div>); });
   };
 
+  if (unlock) return (
+    <div className="app">
+      <div className="auth-backdrop">
+        <form className="panel auth-modal" onSubmit={(event) => {
+          event.preventDefault();
+          setApiToken(tokenDraft.trim());
+          setTokenDraft("");
+          setUnlock(false);
+          setErr(null);
+        }}>
+          <h2>Unlock Aegis</h2>
+          <p>Enter the API token to access engine state and controls.</p>
+          <label>API token<input autoComplete="current-password" type="password" value={tokenDraft} onChange={(event) => setTokenDraft(event.target.value)} required /></label>
+          <button className="btn primary" type="submit">Unlock</button>
+        </form>
+      </div>
+    </div>
+  );
+
+  if (solanaMempool) return (
+    <SolanaMempool
+      onBack={() => setSolanaMempool(false)}
+      onUnauthorized={handleUnauthorized}
+      demo={demo}
+    />
+  );
+
   if (!v) return (
-    <div className="app"><div className="banner">
+    <div className="app engine-app"><div className="banner">
       {err ? <>The API at /api/v1/state is unreachable ({err}). <a href="?demo">Open the demo data</a> to see the terminal without a backend.</> : "Connecting to the engine."}
+      <button className="btn solana-open" onClick={() => setSolanaMempool(true)}>Open Solana Mempool</button>
     </div></div>
   );
   const max = Math.max(v.asks.reduce((a, l) => a + l.q, 0), v.bids.reduce((a, l) => a + l.q, 0), 1);
+  const priceDigits = selectedMarket === "SOL" ? 2 : 1;
   const mine = v.mine.filter((o) => o.id);
+  const realizedPnl = st?.inventory
+    .filter((item) => !market || item.symbol === market.symbol)
+    .reduce((total, item) => total + Number(item.realized_pnl), 0) ?? null;
+  const displaySymbol = sim ? (selectedMarket === "SOL" ? "SOL-USDT" : "BTC-USDT-PERP") : market?.symbol ?? "–";
+  const historyMin = Math.min(...priceHistory);
+  const historyMax = Math.max(...priceHistory);
+  const historyRange = historyMax - historyMin || 1;
+  const pricePoints = priceHistory
+    .map((price, index) => {
+      const x = priceHistory.length < 2 ? 50 : (index / (priceHistory.length - 1)) * 100;
+      const y = 44 - ((price - historyMin) / historyRange) * 38;
+      return `${x},${y}`;
+    })
+    .join(" ");
+  const mobileSections = [
+    ["book", "Book"],
+    ["trade", "Trade & Risk"],
+    ["positions", "Positions & Fills"],
+    ["telemetry", "Telemetry & Logs"],
+  ] as const;
+  const renderActivity = () => {
+    if (tab === "mine") {
+      if (!sim && selectedMarket === "SOL") return <div className="empty">The engine does not associate order-log entries with a market.</div>;
+      if (!mine.length) return <div className="empty">No open orders.</div>;
+      return mine.map((order) => (
+        <div className="li" key={order.id}>
+          <span className={order.side === "b" ? "bid-text" : "ask-text"}>{order.side === "b" ? "BUY" : "SELL"}</span>
+          <span>{f(order.q, 2)} @ {f(order.px)}</span>
+          {canTrade && <button className="btn sm" onClick={() => { sim!.push({ t: "cancel", id: order.id }); setP(sim!.log.length); }}>Cancel</button>}
+        </div>
+      ));
+    }
+
+    const activity = tab === "log" ? v.log : v.fills;
+    if (!activity.length) return <div className="empty">Nothing here yet.</div>;
+    return activity.map((row, index) => (
+      <div className="li" key={index}>
+        <span className="s">{row.n === null ? "" : `#${row.n}`}</span>
+        {tab === "fills" && row.side && <span className={row.side === "b" ? "bid-text" : "ask-text"}>{row.side === "b" ? "BUY" : "SELL"}</span>}
+        <span>{row.text}</span>{row.rej && <span className="rj">rejected: {row.rej}</span>}{row.own && <span className="s">yours</span>}
+      </div>
+    ));
+  };
   return (
-    <div className="app">
-      <header>
-        <h1>Aegis</h1><span className="mkt num">{demo ? "BTC-USDT-PERP" : st?.market_state[0]?.symbol ?? "–"}</span>
-        <span className="pill">{demo ? "Demo data" : "Paper mode"}</span>
-        {!sim && st && <span className={`pill${st.strategy_running ? " run" : ""}`}>{st.strategy_running ? "Running" : "Stopped"}</span>}
-        {v.halted && <span className="pill halt">Halted{st?.risk.halt_reason ? `: ${st.risk.halt_reason}` : ""}</span>}
-        <span className="pill num" data-testid="latency" title="Engine hot-path latency: p50 / p99 / p99.9">
-          {stream.mode === "LIVE_RUST_ENGINE" ? "Live" : "Sim"} · p50 {ns(stream.latency.p50_ns)} · p99{" "}
-          {ns(stream.latency.p99_ns)} · p99.9 {ns(stream.latency.p999_ns)}
-        </span>
-        <div className="mid num">{f(v.mid)}</div>
+    <div className="app engine-app">
+      <header className="engine-header">
+        <div className="engine-brand">
+          <div className="brand-mark">A</div>
+          <div><h1>Aegis</h1><span>MARKET OPERATIONS</span></div>
+        </div>
+        <div className="engine-instrument">
+          <div className="market-switch" role="group" aria-label="Select market">
+            <button type="button" className={selectedMarket === "BTC" ? "selected" : ""} aria-pressed={selectedMarket === "BTC"} disabled={!demo && !btcMarket} onClick={() => setSelectedMarket("BTC")}>BTC</button>
+            <button
+              type="button"
+              className={selectedMarket === "SOL" ? "selected" : ""}
+              aria-pressed={selectedMarket === "SOL"}
+              aria-label={demo ? "SOL demo market" : solMarket ? "SOL market" : "SOL market not configured"}
+              title={demo ? "Switch to the simulated SOL market" : solMarket ? "Switch to the configured SOL market" : "Configure a SOL symbol in the engine to enable this market"}
+              disabled={!demo && !solMarket}
+              onClick={() => setSelectedMarket("SOL")}
+            >
+              SOL{!demo && !solMarket ? <small>OFFLINE</small> : demo ? <small>DEMO</small> : null}
+            </button>
+          </div>
+          <span className="market-symbol num">{displaySymbol}</span>
+          <span className={`mode-badge${sim ? " sim" : ""}`}>{sim ? "SIMULATOR" : "PAPER"}</span>
+        </div>
+        <div className="engine-status">
+          {!sim && <span className={`status-chip${stream.mode === "LIVE_RUST_ENGINE" ? " online" : ""}`}><i />{stream.mode === "LIVE_RUST_ENGINE" ? "Connected" : "Reconnecting"}</span>}
+          {!sim && st && <span className={`status-chip${st.strategy_running ? " online" : ""}`}>{st.strategy_running ? "Engine Running" : "Engine Stopped"}</span>}
+          {v.halted && <span className="status-chip danger">Kill Switch Engaged</span>}
+        </div>
+        <div className="engine-price">
+          <span>MARK</span><strong className="num">{f(v.mid, priceDigits)}</strong>
+          <small className="num">{f(v.spread, priceDigits)} spread</small>
+        </div>
+        <button className="btn solana-open" onClick={() => setSolanaMempool(true)}>Solana Mempool</button>
       </header>
 
-      <section className={`panel tape${live ? "" : " replay"}`} aria-label="Order log">
-        <div className="trow">
-          <span><span className="lbl">Log position</span> <b className="num">{f(v.seq, 0)}</b> <span className="lbl">of</span> <span className="num">{f(v.len, 0)}</span></span>
-          <span><span className="lbl">State hash</span> <b className="num hash" title={v.hash ?? undefined}>{v.hash ? (v.hash.length > 16 ? `${v.hash.slice(0, 16)}…` : v.hash) : "–"}</b></span>
-          <span className="lbl">{!snap?.log && !sim ? "No order log: the engine opened no WAL." : live ? "Live: new entries stream in" : "Replaying history: orders are disabled"}</span>
-          {!live && <button className="btn primary sm" onClick={() => setP(len)}>Return to live</button>}
-        </div>
-        {(sim || v.ticks.length > 0) && <canvas ref={cv} tabIndex={0} role="slider" aria-label="Replay position in the order log" aria-valuemin={0} aria-valuemax={len} aria-valuenow={P}
-          onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); at(e); }}
-          onPointerMove={(e) => { if (e.currentTarget.hasPointerCapture(e.pointerId)) at(e); }}
-          onKeyDown={(e) => { const k = ({ ArrowLeft: -1, ArrowRight: 1, Home: -1e9, End: 1e9 } as Record<string, number>)[e.key]; if (k) { e.preventDefault(); setP(P + k * (e.shiftKey ? 10 : 1)); } }} />}
-      </section>
+      <nav className="mobile-workspace-nav" aria-label="Terminal workspace">
+        {mobileSections.map(([id, label]) => (
+          <button key={id} className={mobileTab === id ? "selected" : ""} aria-pressed={mobileTab === id} onClick={() => setMobileTab(id)}>{label}</button>
+        ))}
+      </nav>
 
-      <main>
-        <section className="panel ladder" aria-label="Order book">
+      <main className="terminal-grid">
+        <section className={`panel workspace-panel book-panel${mobileTab === "book" ? " mobile-active" : ""}`} data-workspace="book" aria-label="Live order book">
+          <div className="panel-heading"><div><span className="eyebrow">MARKET DEPTH</span><h2>Order book</h2></div><span className="feed-indicator"><i />{stream.mode === "LIVE_RUST_ENGINE" ? "LIVE FEED" : "WAITING"}</span></div>
           <div className="colh"><span>Price</span><span>Size</span><span>Total</span></div>
-          {[...rows(v.asks, "a", max)].reverse()}
-          <div className="spread num"><span>Spread <b>{f(v.spread)}</b></span><span>Last <b>{f(v.last)}</b></span></div>
-          {rows(v.bids, "b", max)}
-          {!sim && <div className="note">{live
-            ? "Live depth from /api/v1/book, merged with the engine's own open orders."
-            : "Tape, orders and hash at the replayed sequence; market depth stays live."}</div>}
+          <div className="book-levels">
+            {[...rows(v.asks, "a", max)].reverse()}
+            <div className="spread num"><span>Spread <b>{f(v.spread, priceDigits)}</b></span><span>Last <b>{f(v.last, priceDigits)}</b></span></div>
+            {rows(v.bids, "b", max)}
+          </div>
+          <div className="book-footer"><span>Sequence</span><b className="num">{f(v.seq, 0)}</b><span>Top levels</span><b>{v.bids.length + v.asks.length}</b></div>
         </section>
 
-        <section className="panel">
-          <div className="tabs" role="tablist">
-            {(["log", "fills", "mine"] as const).map((t) => (
-              <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)}>{t === "log" ? "Log" : t === "fills" ? "Fills" : "My orders"}</button>))}
+        <section className={`panel workspace-panel overview-panel${mobileTab === "positions" ? " mobile-active" : ""}`} data-workspace="positions" aria-label="Price, inventory, and fills">
+          <div className="overview-top">
+            <div><span className="eyebrow">PRICE & INVENTORY</span><h2>Session overview</h2></div>
+            <span className="sequence-chip num">SEQ {f(v.seq, 0)}</span>
           </div>
-          <div className="list num">
-            {tab === "mine" ? (mine.length ? mine.map((o) => (
-              <div className="li" key={o.id}><span style={{ color: color(o.side) }}>{o.side === "b" ? "buy" : "sell"}</span><span>{f(o.q, 2)} @ {f(o.px)}</span>
-                {canTrade && <button className="btn sm" onClick={() => { sim!.push({ t: "cancel", id: o.id }); setP(sim!.log.length); }}>Cancel</button>}</div>))
-              : <div className="empty">No open orders.</div>)
-            : (tab === "log" ? v.log : v.fills).length ? (tab === "log" ? v.log : v.fills).map((r, i) => (
-              <div className="li" key={i}><span className="s">{r.n === null ? "" : `#${r.n}`}</span>
-                {tab === "fills" && r.side && <span style={{ color: color(r.side) }}>{r.side === "b" ? "buy" : "sell"}</span>}
-                <span>{r.text}</span>{r.rej && <span className="rj">rejected: {r.rej}</span>}{r.own && <span className="s">yours</span>}</div>))
-            : <div className="empty">Nothing here yet.</div>}
+          <div className="metric-cards">
+            <div className="metric-card"><span>Mid price</span><strong className="num">{f(v.mid)}</strong><small>{market?.regime?.replace(/_/g, " ") ?? "Awaiting market state"}</small></div>
+            <div className="metric-card"><span>{sim ? "Net position" : "Engine position"}</span><strong className="num">{f(v.pos, 4)}</strong><small>{sim ? "Base quantity" : "Across configured markets"}</small></div>
+            <div className="metric-card"><span>Realized P&amp;L</span><strong className={`num${realizedPnl != null && realizedPnl < 0 ? " negative" : ""}`}>{realizedPnl == null ? "—" : f(realizedPnl, 2)}</strong><small>{realizedPnl == null ? "Not available in demo" : "From engine inventory"}</small></div>
+          </div>
+          <div className="chart-card">
+            <div className="chart-heading"><div><span className="eyebrow">OBSERVED MARK</span><b>Recent price</b></div><span className="num">{priceHistory.length} samples</span></div>
+            {priceHistory.length > 1
+              ? <svg className="price-chart" viewBox="0 0 100 48" preserveAspectRatio="none" role="img" aria-label="Recent observed mid-price chart"><polyline points={pricePoints} /></svg>
+              : <div className="chart-empty">Price history will appear as market updates arrive.</div>}
+          </div>
+          <div className="positions-summary">
+            <div className="subheading"><h3>Positions</h3><span>{marketPositions.length} markets</span></div>
+            {marketPositions.length
+              ? marketPositions.slice(0, 6).map((position, index) => (
+                <div className="position-row" key={`${position.venue}-${position.symbol}-${index}`}>
+                  <span>{position.symbol}</span><span className="muted">{position.venue.toUpperCase()}</span><b className="num">{position.net_qty}</b><b className="num">{f(Number(position.realized_pnl), 2)}</b>
+                </div>
+              ))
+              : <div className="empty compact">No reported positions.</div>}
+          </div>
+          <div className="fills-preview">
+            <div className="subheading"><h3>Recent fills</h3><button className="text-button" onClick={() => { setTab("fills"); setMobileTab("telemetry"); }}>View all</button></div>
+            {v.fills.slice(0, 4).length
+              ? v.fills.slice(0, 4).map((fill, index) => <div className="fill-row" key={`${fill.n}-${index}`}><span className={fill.side === "b" ? "bid-text" : "ask-text"}>{fill.side === "b" ? "BUY" : "SELL"}</span><span>{fill.text}</span><span className="muted">#{fill.n ?? "—"}</span></div>)
+              : <div className="empty compact">No fills in this view.</div>}
           </div>
         </section>
 
-        <aside className="side">
-          <form className="panel form" onSubmit={(e) => e.preventDefault()}>
-            <div className="seg" role="group" aria-label="Side">
-              <button type="button" className="b" aria-pressed={side === "b"} onClick={() => setSide("b")}>Buy</button>
-              <button type="button" className="a" aria-pressed={side === "a"} onClick={() => setSide("a")}>Sell</button>
+        <aside className={`workspace-panel trade-panel${mobileTab === "trade" ? " mobile-active" : ""}`} data-workspace="trade">
+          <form className="panel order-ticket" onSubmit={(e) => e.preventDefault()}>
+            <div className="panel-heading"><div><span className="eyebrow">ORDER ENTRY</span><h2>Manual ticket</h2></div><span className="read-only-badge">{sim ? "SIMULATED" : "READ ONLY"}</span></div>
+            <div className="seg" role="group" aria-label="Order side">
+              <button type="button" className="b" aria-pressed={side === "b"} onClick={() => setSide("b")}>Buy / Bid</button>
+              <button type="button" className="a" aria-pressed={side === "a"} onClick={() => setSide("a")}>Sell / Ask</button>
             </div>
             <label>Price<input className="num" inputMode="decimal" value={px} onChange={(e) => setPx(e.target.value)} /></label>
             <div className="two">
@@ -202,26 +360,56 @@ export default function EngineApp() {
                 <option value="GTC">Good till cancel</option><option value="IOC">Immediate or cancel</option>
                 <option value="FOK">Fill or kill</option><option value="PO">Post only</option></select></label>
             </div>
-            <button className="btn primary" disabled={!canTrade} onClick={place}>Place order</button>
-            <div id="msg" role="status">{sim ? msg : "Order entry arrives with the signed gateway (Stage 6)."}</div>
+            <button className="btn primary ticket-submit" disabled={!canTrade} onClick={place}>{sim ? "Place simulated order" : "Order entry unavailable"}</button>
+            <div className="ticket-note" role="status">{sim ? msg || "Simulator orders only; no exchange orders are sent." : "This engine build has no manual-order API. No real orders can be submitted."}</div>
           </form>
-          <div className="panel form" aria-label="Risk and control">
-            <div className="meter"><div><span>Position</span><b className="num">{f(Math.abs(v.pos), 2)}{sim ? " / 1.00" : ""}</b></div>{sim && <div className="bar"><i style={{ width: `${Math.min(100, Math.abs(v.pos) * 100)}%` }} /></div>}</div>
-            <div className="meter"><div><span>Open orders</span><b className="num">{mine.length}{sim ? " / 50" : ""}</b></div></div>
-            {!sim && (
-              <div className="ctrl">
-                <div className="ctrl-row">
-                  <button className="btn sm" disabled={!st || st.strategy_running || v.halted || busy} onClick={() => control("start")}>Start</button>
-                  <button className="btn sm" disabled={!st || !st.strategy_running || busy} onClick={() => control("stop")}>Stop</button>
-                  <button className="btn sm" disabled={busy} onClick={() => control("reset")}>Reset</button>
-                </div>
-              </div>
-            )}
-            <button className="btn" disabled={sim ? !live : busy} onClick={() => kill(v.halted)}>{v.halted ? "Release kill switch" : "Engage kill switch"}</button>
-            {!sim && msg && <div id="msg" role="status">{msg}</div>}
-          </div>
+          <section className="panel risk-panel" aria-label="Risk limits and engine controls">
+            <div className="panel-heading"><div><span className="eyebrow">RISK &amp; SAFETY</span><h2>Engine controls</h2></div><span className={v.halted ? "risk-state danger" : "risk-state"}>{v.halted ? "HALTED" : "ARMED"}</span></div>
+            <div className="risk-stat"><span>Net position</span><b className="num">{f(v.pos, 4)}</b></div>
+            <div className="risk-stat"><span>Open orders</span><b className="num">{mine.length}</b></div>
+            <div className="risk-config-note">Risk limits are enforced by the engine; this API does not expose live editing.</div>
+            {!sim && <div className="ctrl-row">
+              <button className="btn" disabled={!st || st.strategy_running || v.halted || busy} onClick={() => control("start")}>Start Engine</button>
+              <button className="btn" disabled={!st || !st.strategy_running || busy} onClick={() => control("stop")}>Stop Engine</button>
+              <button className="btn" disabled={busy} onClick={() => control("reset")}>Reset Kill Switch</button>
+            </div>}
+            <button className={`btn emergency${v.halted ? " clear" : ""}`} disabled={sim ? !live : busy} onClick={() => kill(v.halted)}>{v.halted ? "Release Kill Switch" : "EMERGENCY KILL SWITCH"}</button>
+            {!sim && msg && <div className="ticket-note" role="status">{msg}</div>}
+          </section>
         </aside>
+
+        <section className={`panel workspace-panel telemetry-panel${mobileTab === "telemetry" ? " mobile-active" : ""}`} data-workspace="telemetry" aria-label="Orders, fills, and telemetry">
+          <div className="telemetry-heading">
+            <div><span className="eyebrow">ACTIVITY</span><h2>Orders &amp; event log</h2></div>
+            <div className="telemetry-stats">
+              <span className="num">p50 {ns(stream.latency.p50_ns)}</span><span className="num">p99 {ns(stream.latency.p99_ns)}</span>
+              <span className="hash-badge num" title={v.hash ?? undefined}>{v.hash ? `HASH ${v.hash.slice(0, 10)}…` : "HASH —"}</span>
+            </div>
+          </div>
+          {!sim && selectedMarket === "SOL" && <div className="market-scope-note">SOL price and order book are market-specific. The engine order log, fills, and risk remain shared across configured symbols.</div>}
+          <div className="tape-controls">
+            <div className="tabs" role="tablist">
+              {(["log", "fills", "mine"] as const).map((t) => (
+                <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)}>{t === "log" ? "Event log" : t === "fills" ? "Fills" : "My orders"}</button>))}
+            </div>
+            <div className="sequence-control">
+              <span>Sequence <b className="num">{f(v.seq, 0)}</b> / <span className="num">{f(v.len, 0)}</span></span>
+              {!live && <button className="text-button" onClick={() => setP(len)}>Return to live</button>}
+            </div>
+          </div>
+          {(sim || v.ticks.length > 0) && <canvas className={`event-tape${live ? "" : " replay"}`} ref={cv} tabIndex={0} role="slider" aria-label="Replay position in the order log" aria-valuemin={0} aria-valuemax={len} aria-valuenow={playhead}
+            onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); at(e); }}
+            onPointerMove={(e) => { if (e.currentTarget.hasPointerCapture(e.pointerId)) at(e); }}
+            onKeyDown={(e) => { const k = ({ ArrowLeft: -1, ArrowRight: 1, Home: -1e9, End: 1e9 } as Record<string, number>)[e.key]; if (k) { e.preventDefault(); setP(playhead + k * (e.shiftKey ? 10 : 1)); } }} />}
+          <div className="list num">
+            {renderActivity()}
+          </div>
+          <div className="log-footnote">{!snap?.log && !sim ? "No order log: the engine opened no WAL." : live ? "Following the live event stream." : "Replay view: order submission is disabled."}</div>
+        </section>
       </main>
+      <div className="mobile-emergency">
+        <button className={`btn emergency${v.halted ? " clear" : ""}`} disabled={sim ? !live : busy} onClick={() => kill(v.halted)}>{v.halted ? "Release Kill Switch" : "EMERGENCY KILL SWITCH"}</button>
+      </div>
     </div>
   );
 }

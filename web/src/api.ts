@@ -6,24 +6,67 @@ const POLL_MS = 1000;
 /// has gained since the last sequence we saw.
 const LOG_LIMIT = 5000;
 
-// Bearer token for an API started with `API_TOKEN`. `?token=...` in the URL
-// wins and is kept in localStorage so reloads stay authenticated.
-const params = new URLSearchParams(location.search);
-if (params.get("token")) localStorage.setItem("lq_token", params.get("token")!);
-const token = params.get("token") ?? localStorage.getItem("lq_token");
+const API_ORIGIN = (import.meta.env.VITE_API_URL ?? "").replace(/\/+$/, "");
+
+export interface SolanaTransaction {
+  signature: string;
+  slot: number;
+  seen_at_ms: number;
+  execution_status: "processed" | "failed";
+  fee_lamports: number | null;
+  account_count: number;
+  program_ids: string[];
+}
+
+export interface SolanaMempoolSnapshot {
+  configured: boolean;
+  connected: boolean;
+  status: string;
+  source: string;
+  latest_slot?: number | null;
+  observed_count: number;
+  program_filters: string[];
+  commitment: string;
+  last_error?: string | null;
+  transactions: SolanaTransaction[];
+}
+
+export function apiUrl(path: string): string {
+  return `${API_ORIGIN}${path}`;
+}
+
+export function websocketUrl(path: string): string {
+  const url = new URL(apiUrl(path), location.href);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  return url.toString();
+}
+
+export function setApiToken(token: string): void {
+  if (token) sessionStorage.setItem("lq_api_token", token);
+  else sessionStorage.removeItem("lq_api_token");
+}
 
 function authHeaders(): Record<string, string> {
+  const token = sessionStorage.getItem("lq_api_token");
   return token ? { authorization: `Bearer ${token}` } : {};
 }
 
+export async function fetchSolanaMempool(): Promise<SolanaMempoolSnapshot> {
+  const res = await fetch(apiUrl("/api/v1/solana/mempool"), { headers: authHeaders() });
+  if (!res.ok) throw new Error(`Solana mempool request failed: ${res.status}`);
+  return res.json();
+}
+
 export async function fetchState(): Promise<StateSummary> {
-  const res = await fetch("/api/v1/state", { headers: authHeaders() });
+  const res = await fetch(apiUrl("/api/v1/state"), { headers: authHeaders() });
   if (!res.ok) throw new Error(`state request failed: ${res.status}`);
   return res.json();
 }
 
-export async function fetchBook(depth = 50): Promise<BookResponse> {
-  const res = await fetch(`/api/v1/book?depth=${depth}`, { headers: authHeaders() });
+export async function fetchBook(depth = 50, symbol?: string): Promise<BookResponse> {
+  const qs = new URLSearchParams({ depth: String(depth) });
+  if (symbol) qs.set("symbol", symbol);
+  const res = await fetch(apiUrl(`/api/v1/book?${qs}`), { headers: authHeaders() });
   if (!res.ok) throw new Error(`book request failed: ${res.status}`);
   return res.json();
 }
@@ -34,17 +77,17 @@ export async function fetchBook(depth = 50): Promise<BookResponse> {
 export async function fetchLog(from?: number): Promise<LogResponse> {
   const qs = new URLSearchParams({ limit: String(LOG_LIMIT) });
   if (from != null) qs.set("from", String(from));
-  const res = await fetch(`/api/v1/log?${qs}`, { headers: authHeaders() });
+  const res = await fetch(apiUrl(`/api/v1/log?${qs}`), { headers: authHeaders() });
   if (!res.ok) throw new Error(`log request failed: ${res.status}`);
   return res.json();
 }
 
 export async function postControl(action: "start" | "stop" | "reset", reason?: string): Promise<ControlResponse> {
-  return postJson(`/api/v1/control/${action}`, reason ? { reason } : undefined);
+  return postJson(apiUrl(`/api/v1/control/${action}`), reason ? { reason } : undefined);
 }
 
 export async function killSwitch(reason: string): Promise<ControlResponse> {
-  return postJson("/api/v1/control/kill", { reason });
+  return postJson(apiUrl("/api/v1/control/kill"), { reason });
 }
 
 async function postJson(url: string, body?: unknown): Promise<ControlResponse> {
@@ -69,6 +112,7 @@ async function postJson(url: string, body?: unknown): Promise<ControlResponse> {
 export function startPolling(
   onSnapshot: (s: Snapshot) => void,
   onError: (e: string) => void,
+  symbol?: string,
 ): () => void {
   let stopped = false;
   let timer: ReturnType<typeof setTimeout>;
@@ -104,11 +148,11 @@ export function startPolling(
     try {
       const [state, book, page] = await Promise.all([
         fetchState(),
-        fetchBook().catch(() => null),
+        fetchBook(50, symbol).catch(() => null),
         fetchLog(seen + 1).catch(() => null),
       ]);
       if (page) last = merge(page);
-      onSnapshot({ state, book, log: last });
+      onSnapshot({ state, book, bookSymbol: symbol ?? null, log: last });
       // Keep pulling while the head is still ahead of us, so a cold load
       // catches up as fast as the server can page instead of one page a
       // second. A page that gains nothing falls back to the timer.

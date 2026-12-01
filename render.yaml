@@ -1,18 +1,55 @@
-# Render blueprint: one free Docker web service running the unified Aegis
-# binary in demo mode. Render injects $PORT, which the server binds on
-# 0.0.0.0; the Prometheus side-port is disabled so only one port is needed.
+# Render blueprint: single-origin Aegis engine + dashboard, with managed
+# Postgres and Key Value in Singapore. Paid instances avoid free-tier sleep.
+databases:
+  - name: aegis-db
+    databaseName: aegis
+    user: aegis
+    plan: basic-256mb
+    region: singapore
+
 services:
+  - type: keyvalue
+    name: aegis-redis
+    plan: starter
+    region: singapore
+    maxmemoryPolicy: noeviction
+
   - type: web
     name: aegis
     runtime: docker
-    plan: free
-    region: oregon
+    plan: starter
+    region: singapore
     dockerfilePath: ./Dockerfile
     dockerContext: .
-    healthCheckPath: /health
+    healthCheckPath: /api/v1/health
     autoDeploy: true
     envVars:
-      - key: LQ_DEMO_MODE
-        value: "true"
       - key: LQ_DISABLE_METRICS_PORT
         value: "true"
+      - key: LQ_PERSISTENCE_ENABLED
+        value: "true"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: aegis-db
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          name: aegis-redis
+          type: keyvalue
+          property: connectionString
+      - key: API_TOKEN
+        sync: false
+      - key: AEGIS_CEX_API_KEY
+        sync: false
+      - key: AEGIS_CEX_SECRET_KEY
+        sync: false
+      - key: AEGIS_CEX_PASSPHRASE
+        sync: false
+      - key: AEGIS_SOLANA_PRIVATE_KEY
+        sync: false
+      - key: AEGIS_SOLANA_GEYSER_ENDPOINT
+        sync: false
+      - key: AEGIS_SOLANA_GEYSER_TOKEN
+        sync: false
+      - key: AEGIS_SOLANA_GEYSER_PROGRAM_FILTERS
+        sync: false

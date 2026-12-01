@@ -175,7 +175,7 @@ mod tests {
         let pool = AmmPoolState {
             market: SolanaMarketId::new(SolanaProgram::RaydiumAmmV4, "test_pool"),
             slot: Slot::new(100),
-            token_a_reserve: 1_000_000, // 1 USDC (6 decimals)
+            token_a_reserve: 1_000_000,  // 1 USDC (6 decimals)
             token_b_reserve: 50_000_000, // 0.05 SOL (9 decimals)
             sqrt_price: None,
             lp_supply: None,

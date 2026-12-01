@@ -2,8 +2,8 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use lq_types::{Side, Symbol};
 use lq_solana_types::SolanaMarketId;
+use lq_types::{Side, Symbol};
 
 /// An order intent — the strategy's desired action, transport-agnostic.
 ///
@@ -106,15 +106,8 @@ mod tests {
     #[test]
     fn intent_expiry() {
         let market = SolanaMarketId::new(SolanaProgram::RaydiumAmmV4, "pool123");
-        let intent = OrderIntent::new(
-            market,
-            Side::Bid,
-            "SOL",
-            "USDC",
-            1_000_000_000,
-            150_000_000,
-        )
-        .with_ttl_secs(10);
+        let intent = OrderIntent::new(market, Side::Bid, "SOL", "USDC", 1_000_000_000, 150_000_000)
+            .with_ttl_secs(10);
 
         assert!(!intent.is_expired(5_000));
         assert!(intent.is_expired(15_001));

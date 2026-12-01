@@ -1,42 +1,40 @@
-# Unified single-binary Aegis deployment (root-level entrypoint).
-#
-# Render (and other PaaS hosts that default to `./Dockerfile`) build from the
-# repository root. This file mirrors `docker/Dockerfile` so both entrypoints
-# produce the same distroless image.
-#
-#   docker build -t aegis:latest .
-#   docker run -p 8080:8080 -e PORT=8080 aegis:latest
+# Unified Aegis deployment. The trading engine serves both the dashboard and
+# control-plane API from one listener.
 
-# ---- Stage 1: dashboard -----------------------------------------------------
-FROM node:20-alpine AS web
-WORKDIR /web
-COPY web/package.json web/package-lock.json* ./
-RUN npm ci || npm install
+# ---- Stage 1: frontend ------------------------------------------------------
+FROM node:20-bookworm-slim AS web
+WORKDIR /app/web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
 COPY web/ ./
 RUN npm run build
 
-# ---- Stage 2: api-server ----------------------------------------------------
-FROM rust:slim-bookworm AS build
+# ---- Stage 2: Rust engine ---------------------------------------------------
+FROM rust:1-bookworm AS build
 WORKDIR /app
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends pkg-config ca-certificates \
+    && apt-get install -y --no-install-recommends pkg-config libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY apps ./apps
-# Strip container build paths from panic/debug strings too.
 ENV RUSTFLAGS="--remap-path-prefix=/app=."
-RUN cargo build --release --bin api-server
+RUN cargo build --release --bin trading-engine
 
 # ---- Stage 3: runtime -------------------------------------------------------
-FROM gcr.io/distroless/cc-debian12
+FROM debian:bookworm-slim AS runtime
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates libssl3 \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /app/web/dist /var/lib/aegis \
+    && chown -R 65532:65532 /app /var/lib/aegis
 WORKDIR /app
-COPY --from=build /app/target/release/api-server /app/api-server
-COPY --from=web /web/dist /app/web/dist
+COPY --from=build --chown=65532:65532 /app/target/release/trading-engine /usr/local/bin/trading-engine
+COPY --from=web --chown=65532:65532 /app/web/dist /app/web/dist
 ENV LQ_WEB_DIR=/app/web/dist \
-    LQ_DEMO_MODE=true \
+    LQ_DATA_DIR=/var/lib/aegis \
     LQ_DISABLE_METRICS_PORT=true \
     PORT=8080
 EXPOSE 8080
 USER 65532:65532
-ENTRYPOINT ["/app/api-server"]
+ENTRYPOINT ["/usr/local/bin/trading-engine"]

@@ -7,7 +7,6 @@ description = "Solana-specific value types for the Aegis trading engine"
 
 [dependencies]
 serde = { workspace = true }
-thiserror = { workspace = true }
 rust_decimal = { workspace = true }
 
 [lints]

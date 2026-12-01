@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 lq-types = { path = "../types" }
 lq-core = { path = "../core" }
+lq-gateway = { path = "../lq-gateway" }
 rust_decimal = { workspace = true }
 rust_decimal_macros = { workspace = true }
 thiserror = { workspace = true }
@@ -17,5 +18,10 @@ parking_lot = { workspace = true }
 rand = { workspace = true }
 tokio = { workspace = true }
 async-trait = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+reqwest = { workspace = true }
+tokio-tungstenite = { workspace = true }
+futures-util = { workspace = true }
 [lints]
 workspace = true

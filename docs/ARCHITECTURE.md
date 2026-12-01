@@ -410,7 +410,7 @@ Defined in `crates/api/src/lib.rs`, served by Axum.
 
 ### Authentication
 
-If `api.token` is set (or `API_TOKEN` env var), every `/api/*` endpoint requires `Authorization: Bearer <token>`. `/healthz` and CORS preflight `OPTIONS` are always exempt.
+If `api.token` is set (or `API_TOKEN` env var), every `/api/*` endpoint requires `Authorization: Bearer <token>`, except `/api/v1/health`. `/healthz` and CORS preflight `OPTIONS` are also exempt.
 
 ### State access pattern
 

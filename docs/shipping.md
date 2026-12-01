@@ -1,5 +1,8 @@
 # Shipping Report — Production Deployment Readiness
 
+> Historical report dated 2026-10-06. Render is now the production host; see
+> [DEPLOYMENT.md](./DEPLOYMENT.md) for current deployment instructions.
+
 **Repository:** `SURUJ404/Aegis` · **Branch:** `feat/solana-integration-and-engineering-overhaul`
 **HEAD (pushed, 0 ahead / 0 behind):** `4c89379` — *test: full QA pass — fix 18 bugs (A-R), add Playwright e2e suite and .env.example*
 **Report date:** 2026-10-06 · **Planned production deploy:** ~week of 2026-10-13

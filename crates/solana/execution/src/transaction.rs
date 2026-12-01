@@ -61,7 +61,11 @@ pub struct AccountMeta {
 /// require different instruction formats. This trait abstracts that.
 pub trait TransactionBuilder: Send + Sync {
     /// Build a transaction from an order intent.
-    fn build(&self, intent: &OrderIntent, recent_blockhash: &str) -> Result<BuiltTransaction, TxBuildError>;
+    fn build(
+        &self,
+        intent: &OrderIntent,
+        recent_blockhash: &str,
+    ) -> Result<BuiltTransaction, TxBuildError>;
 
     /// Compute the estimated compute units for this transaction.
     fn estimate_compute_units(&self, intent: &OrderIntent) -> u64;
@@ -72,7 +76,11 @@ pub trait TransactionBuilder: Send + Sync {
 pub struct PassthroughBuilder;
 
 impl TransactionBuilder for PassthroughBuilder {
-    fn build(&self, intent: &OrderIntent, recent_blockhash: &str) -> Result<BuiltTransaction, TxBuildError> {
+    fn build(
+        &self,
+        intent: &OrderIntent,
+        recent_blockhash: &str,
+    ) -> Result<BuiltTransaction, TxBuildError> {
         // For unsupported protocols, build a placeholder transaction
         // that logs the intent but doesn't actually execute.
         Ok(BuiltTransaction {

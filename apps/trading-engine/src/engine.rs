@@ -29,6 +29,7 @@ use lq_persistence::{PersistenceSink, PostgresStore, RedisHotStateSink};
 use lq_risk::{RiskDecision, RiskEngine};
 use lq_sequencer::{EntryPayload, FillCmd, FillLiquidity, LogEntry, MarketId, PlaceOrderCmd, Wal};
 use lq_simulator::{SimulatedFeed, SyntheticDataConfig};
+use lq_solana_mempool::{run_transaction_feed, SolanaGeyserConfig, SolanaMempool};
 use lq_strategy::{MarketMakingStrategy, StrategyEngine};
 use lq_telemetry::{Metrics, MetricsServer};
 use lq_types::{Exchange, OrderStatus, OrderType, Symbol, TimestampMs};
@@ -152,6 +153,21 @@ pub async fn run(cfg: EngineConfig) -> anyhow::Result<()> {
     let mut strategies = StrategyEngine::new();
     let risk = Arc::new(RiskEngine::new(cfg.risk.clone(), state.clone()));
     let mut handles: Vec<tokio::task::JoinHandle<()>> = Vec::new();
+    let solana_mempool = SolanaMempool::default();
+    if let Some(geyser_config) = SolanaGeyserConfig::from_env()? {
+        tracing::info!(
+            program_filter_count = geyser_config.program_filters.len(),
+            "starting Solana processed transaction monitor"
+        );
+        let feed_mempool = solana_mempool.clone();
+        handles.push(tokio::spawn(async move {
+            run_transaction_feed(geyser_config, feed_mempool).await;
+        }));
+    } else {
+        tracing::info!(
+            "Solana transaction monitor disabled; configure AEGIS_SOLANA_GEYSER_ENDPOINT"
+        );
+    }
 
     // Wire one instrument pair per configured venue.
     for symbol_str in &cfg.symbols {
@@ -179,8 +195,11 @@ pub async fn run(cfg: EngineConfig) -> anyhow::Result<()> {
         }
     }
 
-    // Metrics endpoint.
-    {
+    // Keep metrics on the API port for single-port PaaS deployments.
+    let disable_metrics_port = std::env::var("LQ_DISABLE_METRICS_PORT")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    if !disable_metrics_port {
         let metrics_bind = cfg.telemetry.metrics_bind.clone();
         let server = MetricsServer::new(Arc::clone(&metrics));
         handles.push(tokio::spawn(async move {
@@ -211,7 +230,9 @@ pub async fn run(cfg: EngineConfig) -> anyhow::Result<()> {
         let mut api = ApiState::new(state.clone(), Arc::clone(&bus))
             .with_token(cfg.api.token.clone())
             .with_books(Arc::clone(&books))
-            .with_wal(&wal_path);
+            .with_wal(&wal_path)
+            .with_metrics(Arc::clone(&metrics))
+            .with_solana_mempool(solana_mempool);
         let web_dir = PathBuf::from(&cfg.api.web_dir);
         if cfg.api.web_dir.is_empty() {
             tracing::info!("dashboard: static serving disabled (api.web_dir empty)");

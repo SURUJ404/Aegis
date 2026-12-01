@@ -80,7 +80,9 @@ mod tests {
 
     #[test]
     fn signature_roundtrip() {
-        let sig = TxSignature::new("5VERv8NMhJR8DpV1wXqNT3Ej3W5MQ9ZdYm6jMhKjKjKjKjKjKjKjKjKjKjKjKjKjKjKjKjKjKjKjKjKjKjKjK");
+        let sig = TxSignature::new(
+            "5VERv8NMhJR8DpV1wXqNT3Ej3W5MQ9ZdYm6jMhKjKjKjKjKjKjKjKjKjKjKjKjKjKjKjKjKjKjKjKjKjKjKjK",
+        );
         let sig2 = TxSignature::from(sig.as_str());
         assert_eq!(sig, sig2);
     }

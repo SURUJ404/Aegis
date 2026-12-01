@@ -28,7 +28,8 @@ Features marked **[IMPLEMENTED]** are working and tested. Features marked **[PLA
 | Order book (BTreeMap tick-based, sequence management, gap detection) | **[IMPLEMENTED]** |
 | Market data adapters (OKX, Binance, Bybit WebSocket) | **[IMPLEMENTED]** |
 | Solana market data adapter (Raydium AMM/CLMM/Cpmm, OpenBook, Jupiter, Pump.fun) | **[IMPLEMENTED]** |
-| Solana execution layer (intent, transaction building, submission, reconciliation) | **[IMPLEMENTED]** |
+| Yellowstone Solana processed transaction monitor (monitor-only) | **[IMPLEMENTED]** |
+| Solana execution primitives (intents, transaction helpers, reconciliation) | **[IMPLEMENTED]** |
 | Strategy trait and baseline market-making strategy | **[IMPLEMENTED]** |
 | Risk engine (limits, kill switch, trip-wires) | **[IMPLEMENTED]** |
 | Paper execution venue with fill model | **[IMPLEMENTED]** |
@@ -39,15 +40,20 @@ Features marked **[IMPLEMENTED]** are working and tested. Features marked **[PLA
 | Persistence (Postgres, Redis hot state) | **[IMPLEMENTED]** |
 | Telemetry (tracing, Prometheus metrics, latency histograms) | **[IMPLEMENTED]** |
 | Web dashboard (React/Vite) | **[IMPLEMENTED]** |
-| Docker / docker-compose / Kubernetes manifests | **[IMPLEMENTED]** |
+| Docker / docker-compose / Render Blueprint | **[IMPLEMENTED]** |
 | Event-sourced sequencer (`lq-sequencer`: WAL, snapshot, replay, state hash) | **[IMPLEMENTED]** |
 | Central limit order book (`lq-clob`: price-time match, TIF, STP, cancel/replace, ST expiry) | **[IMPLEMENTED]** |
 | Perpetuals margin & liquidation (`lq-perps`) | **[IMPLEMENTED]** |
 | Multi-venue oracle with circuit breakers (`lq-oracle`) | **[IMPLEMENTED]** |
-| Signed order gateway (ed25519) | **[PLANNED]** |
+| Signing primitives (Ed25519 and HMAC-SHA256) | **[IMPLEMENTED]** |
 | Raft replication | **[PLANNED]** |
 | Live trading mode | **[PLANNED]** |
-| On-chain order execution through Raydium/Jupiter | **[PLANNED]** |
+| Solana live order execution (Jupiter/Raydium) | **[PLANNED]** |
+
+Live trading is intentionally fail-closed: `trading-engine` refuses `mode =
+"live"` until venue authentication, order reconciliation, and replicated
+consensus are production-ready. The signing crate and live adapter work are
+not authorization to send real orders.
 
 ## Architecture
 
@@ -113,6 +119,7 @@ Features marked **[IMPLEMENTED]** are working and tested. Features marked **[PLA
 | `lq-solana-types` | Solana-specific types: `SolanaProgram`, `AmmPoolState`, `Slot` |
 | `lq-solana-data` | `SolanaDataAdapter`, `SolanaNormalizer`, slot tracking, reconnect |
 | `lq-solana-execution` | `OrderIntent`, transaction building, submission, reconciliation |
+| `lq-solana-mempool` | Yellowstone processed transaction monitor with optional program filters |
 
 ### Application binaries
 
@@ -158,6 +165,17 @@ Three crates under `crates/solana/`:
 - `OrderIntent` — transport-agnostic order description with slippage protection and TTL
 - Transaction building and submission
 - Reconciliation of on-chain fills against local order state
+
+The separate **Solana Mempool** screen is a monitor-only Yellowstone Geyser
+transaction subscription. It displays processed signatures, slots, fees,
+program IDs, and transaction outcomes; it has no paper-order or on-chain trading
+controls. Solana does not expose a public global mempool, and this processed
+transaction stream is not guaranteed to show pending or pre-execution activity.
+Configure `AEGIS_SOLANA_GEYSER_ENDPOINT` and the optional provider token
+`AEGIS_SOLANA_GEYSER_TOKEN` to enable it. `AEGIS_SOLANA_GEYSER_PROGRAM_FILTERS`
+can limit the subscription to comma-separated program IDs if the provider limits
+broad transaction streams. The Yellowstone transport is enabled on Unix
+deployment targets; Windows builds keep the feed offline.
 
 ## Event Model
 
@@ -279,7 +297,7 @@ npm run dev          # http://localhost:5173 (proxies to engine API on :8080)
 docker compose -f docker/docker-compose.yml up --build
 #   http://localhost:18000   dashboard
 #   http://localhost:18080   engine API
-#   http://localhost:19100   engine metrics
+#   http://localhost:18080/metrics engine metrics
 #   http://localhost:9090    Prometheus
 #   http://localhost:3000    Grafana
 ```
@@ -329,10 +347,27 @@ Every config field can be overridden by environment variable. Notable:
 |---|---|
 | `LQ_CONFIG` | Path to TOML config |
 | `API_TOKEN` | `[api] token` |
+| `LQ_API_TOKEN` | `[api] token` (preferred alias) |
 | `POSTGRES_URL` / `DATABASE_URL` | `[persistence] postgres_url` |
 | `REDIS_URL` | `[persistence] redis_url` |
+| `LQ_PERSISTENCE_ENABLED` | `[persistence] enabled` |
 | `API_BIND` | `[api] bind` |
+| `PORT` | API port when `API_BIND` is unset (Render) |
 | `METRICS_BIND` | `[telemetry] metrics_bind` |
+| `LQ_WEB_DIR` | Static dashboard directory (default `web/dist`) |
+| `LQ_DISABLE_METRICS_PORT` | Disable the separate metrics listener; metrics remain on the API port |
+| `AEGIS_CEX_API_KEY` | CEX API key (placeholder; live mode remains disabled) |
+| `AEGIS_CEX_SECRET_KEY` | CEX HMAC secret (placeholder; live mode remains disabled) |
+| `AEGIS_CEX_PASSPHRASE` | CEX API passphrase (placeholder; live mode remains disabled) |
+| `AEGIS_CEX_ED25519_KEY` | Optional Ed25519 signing seed (hex) |
+| `AEGIS_SOLANA_PRIVATE_KEY` | Solana wallet key (placeholder; live mode remains disabled) |
+| `AEGIS_SOLANA_GEYSER_ENDPOINT` | Yellowstone Geyser gRPC endpoint (optional feed) |
+| `AEGIS_SOLANA_GEYSER_TOKEN` | Optional Yellowstone provider token |
+| `AEGIS_SOLANA_GEYSER_PROGRAM_FILTERS` | Optional comma-separated base58 program IDs |
+
+Render's `render.yaml` provisions the web service, Postgres, and Key Value
+store in Singapore. Set `API_TOKEN` and exchange/wallet credentials in the
+Render dashboard; never add real values to `.env.example`.
 | `LQ_LOG_LEVEL` | `[telemetry] log_level` |
 | `LQ_PERSISTENCE_ENABLED` | `[persistence] enabled` |
 
@@ -343,7 +378,7 @@ Every config field can be overridden by environment variable. Notable:
 - `docs/TRADING.md` -- strategy, execution, fee accounting
 - `docs/RISK.md` -- limits, trip-wires, kill switch
 - `docs/OPERATIONS.md` -- config reference, endpoints, metrics
-- `docs/DEPLOYMENT.md` -- Docker, compose, Kubernetes
+- `docs/DEPLOYMENT.md` -- Docker, Compose, and Render deployment
 - `docs/DEVELOPMENT.md` -- workspace layout, conventions, pitfalls
 
 ## License

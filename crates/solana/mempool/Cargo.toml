@@ -1,0 +1,22 @@
+[package]
+name = "lq-solana-mempool"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Solana processed transaction monitor backed by Yellowstone Geyser"
+
+[dependencies]
+anyhow = { workspace = true }
+bs58 = "0.5"
+parking_lot = { workspace = true }
+serde = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+futures-util = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+yellowstone-grpc-client = "17.0.0"
+yellowstone-grpc-proto = "14.0.1"
+
+[lints]
+workspace = true

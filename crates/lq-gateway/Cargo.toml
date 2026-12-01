@@ -1,0 +1,17 @@
+[package]
+name = "lq-gateway"
+description = "Cryptographic order-signing gateway for live CEX venues (Ed25519 + HMAC-SHA256)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ed25519-dalek = { version = "2.1", features = ["rand_core", "zeroize"] }
+hmac = "0.12"
+sha2 = "0.10"
+base64 = "0.22"
+zeroize = { version = "1.8", features = ["derive"] }
+thiserror = "2"
+
+[lints]
+workspace = true

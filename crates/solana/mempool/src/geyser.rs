@@ -1,0 +1,142 @@
+#[cfg(unix)]
+use std::collections::{HashMap, HashSet};
+#[cfg(unix)]
+use std::time::Duration;
+
+#[cfg(unix)]
+use futures_util::StreamExt;
+#[cfg(unix)]
+use yellowstone_grpc_client::GeyserGrpcClient;
+#[cfg(unix)]
+use yellowstone_grpc_proto::prelude::{
+    subscribe_update::UpdateOneof, SubscribeRequest, SubscribeRequestFilterSlots,
+    SubscribeRequestFilterTransactions,
+};
+
+#[cfg(unix)]
+use crate::{now_ms, ObservedTransaction, SolanaGeyserConfig, SolanaMempool};
+
+#[cfg(unix)]
+pub async fn run_transaction_feed(config: SolanaGeyserConfig, mempool: SolanaMempool) {
+    mempool.configure(&config);
+    loop {
+        mempool.set_feed_state(false, None);
+        match connect_and_stream(&config, &mempool).await {
+            Ok(()) => mempool.set_feed_state(false, Some("Geyser stream ended".to_owned())),
+            Err(error) => {
+                let message = redact_error(error.to_string(), &config);
+                tracing::warn!(error = %message, "Solana transaction feed disconnected");
+                mempool.set_feed_state(false, Some(message));
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
+#[cfg(unix)]
+fn redact_error(mut message: String, config: &SolanaGeyserConfig) -> String {
+    message = message.replace(&config.endpoint, "[GEYSER_ENDPOINT]");
+    if let Some(token) = config.token.as_deref() {
+        message = message.replace(token, "[REDACTED]");
+    }
+    message
+}
+
+#[cfg(not(unix))]
+pub async fn run_transaction_feed(
+    config: crate::SolanaGeyserConfig,
+    mempool: crate::SolanaMempool,
+) {
+    mempool.configure(&config);
+    mempool.set_feed_state(
+        false,
+        Some("Yellowstone Geyser client is not supported on this platform".to_owned()),
+    );
+    std::future::pending::<()>().await;
+}
+
+#[cfg(unix)]
+async fn connect_and_stream(
+    config: &SolanaGeyserConfig,
+    mempool: &SolanaMempool,
+) -> anyhow::Result<()> {
+    let mut client = GeyserGrpcClient::build_from_shared(config.endpoint.clone())?
+        .x_token(config.token.clone())?
+        .connect()
+        .await?;
+    let request = SubscribeRequest {
+        transactions: HashMap::from([(
+            "non_vote_transactions".to_owned(),
+            SubscribeRequestFilterTransactions {
+                vote: Some(false),
+                account_include: config.program_filters.clone(),
+                ..Default::default()
+            },
+        )]),
+        slots: HashMap::from([(
+            "processed_slots".to_owned(),
+            SubscribeRequestFilterSlots {
+                filter_by_commitment: Some(false),
+                interslot_updates: Some(false),
+            },
+        )]),
+        commitment: Some(0),
+        ..Default::default()
+    };
+    let (_sink, mut stream) = client.subscribe_with_request(Some(request)).await?;
+    mempool.set_feed_state(true, None);
+
+    while let Some(update) = stream.next().await {
+        let update = update?;
+        match update.update_oneof {
+            Some(UpdateOneof::Transaction(transaction_update)) => {
+                let Some(info) = transaction_update.transaction else {
+                    continue;
+                };
+                let signature = bs58::encode(&info.signature).into_string();
+                let meta = info.meta;
+                let message = info
+                    .transaction
+                    .as_ref()
+                    .and_then(|transaction| transaction.message.as_ref());
+                let mut account_keys = message
+                    .map(|message| message.account_keys.clone())
+                    .unwrap_or_default();
+                if let Some(meta) = &meta {
+                    account_keys.extend(meta.loaded_writable_addresses.iter().cloned());
+                    account_keys.extend(meta.loaded_readonly_addresses.iter().cloned());
+                }
+                let mut seen_programs = HashSet::new();
+                let program_ids = message
+                    .map(|message| {
+                        message
+                            .instructions
+                            .iter()
+                            .filter_map(|instruction| {
+                                account_keys.get(instruction.program_id_index as usize)
+                            })
+                            .map(|key| bs58::encode(key).into_string())
+                            .filter(|program| seen_programs.insert(program.clone()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                mempool.observe_transaction(ObservedTransaction {
+                    signature,
+                    slot: transaction_update.slot,
+                    seen_at_ms: now_ms(),
+                    execution_status: if meta.as_ref().is_some_and(|meta| meta.err.is_some()) {
+                        "failed"
+                    } else {
+                        "processed"
+                    },
+                    fee_lamports: meta.as_ref().map(|meta| meta.fee),
+                    account_count: account_keys.len(),
+                    program_ids,
+                });
+            }
+            Some(UpdateOneof::Slot(slot)) => mempool.observe_slot(slot.slot),
+            _ => {}
+        }
+    }
+    Ok(())
+}

@@ -1,19 +1,29 @@
 # Deployment
 
-Containers, compose, and Kubernetes manifests live in `docker/` and `deploy/`.
-The engine is stateless (all state lives in `EngineState` memory; persistence
-is optional) so it scales horizontally behind the control-plane only for
-readers. Start with a single replica.
+Render is the production host; `render.yaml` provisions the single-origin
+engine, dashboard, Postgres, and Key Value resources. Run one engine replica:
+live execution is disabled and the current state machine is process-local.
 
 ## Docker
+
+The root `Dockerfile` is the production image used by Render:
+
+```sh
+docker build -t aegis:latest .
+```
+
+It builds the Vite dashboard and the `trading-engine` release binary in
+separate stages, then serves both from Debian slim. Render's `PORT` is used
+unless `API_BIND` is explicitly set.
+
+The multi-binary `docker/Dockerfile` is used for local Compose:
 
 ```sh
 docker build -f docker/Dockerfile -t lq/trading-engine:0.1.0 .
 ```
 
-The Dockerfile is multi-stage: a `rust` builder produces the release binary
-and a `debian:bookworm-slim` runtime copies it in. Build any binary by passing
-`--build-arg BIN=<name>` (default `trading-engine`):
+Build another workspace binary by passing `--build-arg BIN=<name>` (default
+`trading-engine`):
 
 ```sh
 docker build --build-arg BIN=market-data-service -t lq/market-data-service .
@@ -39,65 +49,33 @@ docker compose -f docker/docker-compose.yml up --build
 
 Use a config volume (`config/lq.toml`) to override engine settings.
 
-## Kubernetes
+## Render
 
-Manifests in `deploy/k8s/`:
+The root `Dockerfile` builds the Vite dashboard and the Rust `trading-engine`
+into one Debian-slim runtime. The Axum listener serves the UI, `/api/v1/*`,
+and `/metrics` on Render's injected `PORT`; `/api/v1/health` is the unauthenticated
+health check. `render.yaml` sets `autoDeploy: true` and provisions Singapore
+Postgres and Key Value resources.
 
-| File | What |
-|---|---|
-| `namespace.yaml` | `liquidity` namespace |
-| `configmap.yaml` | engine TOML + telemetry settings |
-| `postgres.yaml`, `redis.yaml` | persistence statefulsets |
-| `trading-engine.yaml` | deployment + service (8080 API, 9100 metrics) |
-| `market-data-service.yaml` | deployment + service |
+Set `API_TOKEN`, `AEGIS_CEX_API_KEY`, `AEGIS_CEX_SECRET_KEY`,
+`AEGIS_CEX_PASSPHRASE`, and `AEGIS_SOLANA_PRIVATE_KEY` as Render secrets.
+Database and Redis URLs are wired from the managed resources. Do not use
+production keys until live execution has completed exchange-specific
+authentication, reconciliation, and failover validation.
 
-```sh
-kubectl apply -f deploy/k8s/
-kubectl port-forward svc/trading-engine 8080:8080
-kubectl port-forward svc/prometheus 9090:9090   # optional
-```
-
-Liveness: `/healthz`. Readiness: `GET /api/v1/state` returns 200.
-
-## Cloud: Fly.io / Railway
-
-Both platforms run the long-lived engine container and the dashboard behind
-nginx. Deployment guides and configs:
-
-- `deploy/fly/` — `fly.toml` for `aegis-engine` + `aegis-dashboard`, managed
-  Postgres (`fly postgres`) and Redis (`fly redis`), Fly-scraped metrics.
-- `deploy/railway/` — Postgres + Redis plugins, engine + dashboard services
-  from the bundled `railway.json` files.
-
-Two knobs make the same image work everywhere, so no config editing is needed
-per platform:
+The same environment overrides work locally:
 
 - **Env overrides.** `EngineConfig::from_toml_with_env` lets
   `DATABASE_URL`/`POSTGRES_URL`, `REDIS_URL`, `LQ_PERSISTENCE_ENABLED`,
-  `API_BIND`, `METRICS_BIND` and `LQ_LOG_LEVEL` override the baked-in
-  `docker/config/lq.toml` at boot. The runtime image now ships that config at
-  `/config/lq.toml`.
-- **Dashboard proxy.** The nginx template (`web/nginx.conf.template`)
-  substitutes `ENGINE_API_HOST` at container start — set it to the engine's
-  internal hostname (`trading-engine` in compose, `<app>.internal` on Fly, the
-  Railway private domain).
-
-```sh
-# Fly.io (see deploy/fly/README.md)
-fly launch --name aegis-engine --no-deploy --config deploy/fly/engine/fly.toml
-fly secrets set DATABASE_URL=... REDIS_URL=... --config deploy/fly/engine/fly.toml
-fly deploy --config deploy/fly/engine/fly.toml
-
-# Railway: connect the repo, add Postgres + Redis plugins, then the two
-# services (root `/` for engine, `web` for dashboard); see deploy/railway/README.md
-```
+  `API_BIND`, `PORT`, `METRICS_BIND` and `LQ_LOG_LEVEL` override TOML settings.
+  When `API_BIND` is unset, the engine binds `0.0.0.0:$PORT` (default 8080).
 
 ## Config injection
 
 - File: `--config /config/lq.toml` (or `LQ_CONFIG` env var).
 - Secrets: `.env` via `dotenvy` (e.g. `DATABASE_URL`, Postgres/Redis URLs read
   from `[persistence]`).
-- The `configmap` mounts `/config/lq.toml`.
+- `LQ_CONFIG` optionally points to an EngineConfig TOML file.
 
 ## Operations notes
 

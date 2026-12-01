@@ -1,9 +1,14 @@
 mod intent;
-mod transaction;
-mod submitter;
+pub mod live;
 mod reconciler;
+mod submitter;
+mod transaction;
 
 pub use intent::*;
-pub use transaction::*;
-pub use submitter::*;
+pub use live::{
+    ActionResult, JupiterSwapRequest, SolanaConfig, SolanaExecError, SolanaLiveExecutor,
+    SolanaOrderIntent,
+};
 pub use reconciler::*;
+pub use submitter::*;
+pub use transaction::*;

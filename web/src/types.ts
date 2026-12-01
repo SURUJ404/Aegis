@@ -167,5 +167,6 @@ export interface LogResponse {
 export interface Snapshot {
   state: StateSummary;
   book: BookResponse | null;
+  bookSymbol: string | null;
   log: LogResponse | null;
 }

@@ -9,22 +9,30 @@ import {
 export { apply, fresh, hash, levels, TICK, WIN } from "./replay";
 export type { Entry, Lvl, Mine, Row, Side, St, Tick, View } from "./replay";
 
-export function createSim() {
-  let seed = 13, nid = 1, gm = 64250;
+export interface SimConfig {
+  seed?: number;
+  initialPrice?: number;
+  tick?: number;
+}
+
+export function createSim({ seed: initialSeed = 13, initialPrice = 64250, tick = TICK }: SimConfig = {}) {
+  let seed = initialSeed, nid = 1, gm = initialPrice;
+  const precision = String(tick).split(".")[1]?.length ?? 0;
+  const snap = (price: number) => Number((Math.round(price / tick) * tick).toFixed(precision));
   const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296;
   const log: Entry[] = [], hs = fresh();
   const push = (e: Entry) => { log.push(e); apply(hs, e); };
   const gen = () => {
-    gm = Math.round((gm + (rnd() - 0.5) * TICK * 3) / TICK) * TICK; const r = rnd();
+    gm = snap(gm + (rnd() - 0.5) * tick * 3); const r = rnd();
     if (r < 0.5 || hs.orders.size < 40) {
-      const sd: Side = rnd() < 0.5 ? "b" : "a", o = TICK * (1 + Math.floor(rnd() * 14));
-      push({ t: "place", side: sd, px: sd === "b" ? gm - o : gm + o, q: +(0.01 + rnd() * 0.4).toFixed(2), tif: "GTC", id: "m" + nid++ });
+      const sd: Side = rnd() < 0.5 ? "b" : "a", o = tick * (1 + Math.floor(rnd() * 14));
+      push({ t: "place", side: sd, px: snap(sd === "b" ? gm - o : gm + o), q: +(0.01 + rnd() * 0.4).toFixed(2), tif: "GTC", id: "m" + nid++ });
     } else if (r < 0.85) {
       const l = [...hs.orders.values()].filter((o) => !o.own);
       if (l.length) push({ t: "cancel", id: l[Math.floor(rnd() * l.length)].id });
     } else {
       const sd: Side = rnd() < 0.5 ? "b" : "a";
-      push({ t: "place", side: sd, px: sd === "b" ? gm + TICK * 8 : gm - TICK * 8, q: +(0.05 + rnd() * 0.3).toFixed(2), tif: "IOC", id: "m" + nid++ });
+      push({ t: "place", side: sd, px: snap(sd === "b" ? gm + tick * 8 : gm - tick * 8), q: +(0.05 + rnd() * 0.3).toFixed(2), tif: "IOC", id: "m" + nid++ });
     }
   };
   for (let i = 0; i < 500; i++) gen();

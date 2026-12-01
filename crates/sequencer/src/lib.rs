@@ -16,6 +16,7 @@
 pub mod codec;
 pub mod entry;
 pub mod hash;
+pub mod raft;
 pub mod replay;
 pub mod sequencer;
 pub mod snapshot;
@@ -28,6 +29,7 @@ pub use entry::{
     StpPolicy,
 };
 pub use hash::{write_decimal, StateHash};
+pub use raft::{RaftError, ReplicatedCommand, SequencerRaftNode};
 pub use replay::{rebuild, rebuild_empty_log, ReplayError};
 pub use sequencer::{Sequencer, SequencerConfig, SequencerError};
 pub use snapshot::{Snapshot, SnapshotError};

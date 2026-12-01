@@ -24,6 +24,8 @@ use lq_core::models::{Inventory, MarketState, Order, Position};
 use lq_core::state::{EngineState, LatencySnapshot, RiskStatus};
 use lq_orderbook::BookStore;
 use lq_sequencer::{ApplyOutput, EntryPayload, LogEntry, MarketId, StateMachine, Wal};
+use lq_solana_mempool::SolanaMempool;
+use lq_telemetry::Metrics;
 use lq_types::{Price, Qty, Side, TimeInForce};
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
@@ -47,6 +49,10 @@ pub struct ApiState {
     log: Option<Arc<Mutex<LogCache>>>,
     /// Directory with the built dashboard served next to the API.
     pub web: Option<PathBuf>,
+    /// Optional Prometheus registry exposed on the API port.
+    pub metrics: Option<Arc<Metrics>>,
+    /// Optional monitor of processed Solana transactions from Yellowstone.
+    pub solana_mempool: Option<SolanaMempool>,
 }
 
 impl ApiState {
@@ -59,6 +65,8 @@ impl ApiState {
             wal: None,
             log: None,
             web: None,
+            metrics: None,
+            solana_mempool: None,
         }
     }
 
@@ -88,6 +96,16 @@ impl ApiState {
         self.web = Some(dir.into());
         self
     }
+
+    pub fn with_metrics(mut self, metrics: Arc<Metrics>) -> Self {
+        self.metrics = Some(metrics);
+        self
+    }
+
+    pub fn with_solana_mempool(mut self, mempool: SolanaMempool) -> Self {
+        self.solana_mempool = Some(mempool);
+        self
+    }
 }
 
 /// Build the full control-plane router.
@@ -95,6 +113,8 @@ pub fn build_router(state: ApiState) -> Router {
     let router = Router::new()
         .route("/healthz", get(healthz))
         .route("/health", get(healthz))
+        .route("/api/v1/health", get(healthz))
+        .route("/metrics", get(metrics))
         .route("/api/v1/state", get(state_summary))
         .route("/api/v1/stream", get(stream_ws))
         .route("/api/v1/positions", get(list_positions))
@@ -104,6 +124,7 @@ pub fn build_router(state: ApiState) -> Router {
         .route("/api/v1/risk", get(risk_status))
         .route("/api/v1/book", get(book_levels))
         .route("/api/v1/log", get(log_entries))
+        .route("/api/v1/solana/mempool", get(solana_mempool))
         .route("/api/v1/control/start", post(publish_start))
         .route("/api/v1/control/stop", post(publish_stop))
         .route("/api/v1/control/reset", post(publish_reset))
@@ -197,7 +218,7 @@ async fn auth(
     next: Next,
 ) -> Response {
     // Non-API paths (dashboard assets, /healthz) stay public.
-    if !request.uri().path().starts_with("/api/") {
+    if !request.uri().path().starts_with("/api/") || request.uri().path() == "/api/v1/health" {
         return next.run(request).await;
     }
     // CORS preflight requests never carry credentials; let the CORS layer
@@ -373,6 +394,45 @@ pub struct StateSummary {
 
 async fn healthz() -> &'static str {
     "ok"
+}
+
+async fn solana_mempool(State(api): State<ApiState>) -> Response {
+    let Some(mempool) = api.solana_mempool else {
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "configured": false,
+                "connected": false,
+                "status": "not_configured",
+                "source": "Yellowstone Geyser processed transaction stream",
+                "commitment": "processed; not a global pending mempool",
+                "latest_slot": null,
+                "observed_count": 0,
+                "program_filters": [],
+                "transactions": []
+            })),
+        )
+            .into_response();
+    };
+    Json(mempool.snapshot()).into_response()
+}
+
+async fn metrics(State(api): State<ApiState>) -> Response {
+    let Some(metrics) = api.metrics else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "metrics are not configured",
+        )
+            .into_response();
+    };
+    match metrics.encode() {
+        Ok(body) => ([(CONTENT_TYPE, "text/plain; version=0.0.4")], body).into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("metrics encoding failed: {err}"),
+        )
+            .into_response(),
+    }
 }
 
 /// `GET /api/v1/stream` — live top-of-book depth plus engine latency over a
@@ -1119,6 +1179,7 @@ mod tests {
     use super::*;
     use axum::body::{to_bytes, Body};
     use axum::http::{Request, StatusCode as HttpStatus};
+    use lq_solana_mempool::{ObservedTransaction, SolanaMempool};
     use tower::ServiceExt;
 
     #[tokio::test]
@@ -1138,6 +1199,44 @@ mod tests {
         assert_eq!(res.status(), HttpStatus::OK);
         let body = to_bytes(res.into_body(), usize::MAX).await.unwrap();
         assert_eq!(&body[..], b"ok");
+    }
+
+    #[tokio::test]
+    async fn render_health_route_is_public_with_api_auth_enabled() {
+        let api = ApiState::new(EngineState::new(), Arc::new(EventBus::new()))
+            .with_token(Some("secret".into()));
+        let app = build_router(api);
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), HttpStatus::OK);
+    }
+
+    #[tokio::test]
+    async fn metrics_are_served_on_the_api_router() {
+        let api = ApiState::new(EngineState::new(), Arc::new(EventBus::new()))
+            .with_metrics(Arc::new(Metrics::new()));
+        let app = build_router(api);
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/metrics")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), HttpStatus::OK);
+        assert_eq!(
+            response.headers()[CONTENT_TYPE],
+            "text/plain; version=0.0.4"
+        );
     }
 
     #[tokio::test]
@@ -1161,6 +1260,43 @@ mod tests {
         let text = String::from_utf8(body.to_vec()).unwrap();
         assert!(text.contains("strategy_running"));
         assert!(text.contains("true"));
+    }
+
+    #[tokio::test]
+    async fn solana_mempool_endpoint_returns_observed_transactions() {
+        let mempool = SolanaMempool::default();
+        mempool.observe_transaction(ObservedTransaction {
+            signature: "signature-1".to_owned(),
+            slot: 42,
+            seen_at_ms: 10,
+            execution_status: "processed",
+            fee_lamports: Some(5_000),
+            account_count: 2,
+            program_ids: vec!["11111111111111111111111111111111".to_owned()],
+        });
+        let app = build_router(
+            ApiState::new(EngineState::new(), Arc::new(EventBus::new()))
+                .with_solana_mempool(mempool),
+        );
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/solana/mempool")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), HttpStatus::OK);
+        let snapshot: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(snapshot["transactions"][0]["signature"], "signature-1");
+        assert_eq!(snapshot["transactions"][0]["slot"], 42);
+        assert_eq!(
+            snapshot["commitment"],
+            "processed; observed after validator processing, not a global pending mempool"
+        );
     }
 
     #[tokio::test]

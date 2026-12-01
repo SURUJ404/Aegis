@@ -71,7 +71,11 @@ pub enum SignError {
 #[async_trait::async_trait]
 pub trait TransactionSubmitter: Send + Sync {
     async fn submit(&self, tx: &BuiltTransaction) -> Result<SubmitResult, SubmitError>;
-    async fn confirm(&self, signature: &str, commitment: CommitmentLevel) -> Result<SubmitResult, SubmitError>;
+    async fn confirm(
+        &self,
+        signature: &str,
+        commitment: CommitmentLevel,
+    ) -> Result<SubmitResult, SubmitError>;
     async fn get_latest_blockhash(&self) -> Result<String, SubmitError>;
 }
 
@@ -134,7 +138,11 @@ impl TransactionSubmitter for PaperSubmitter {
         })
     }
 
-    async fn confirm(&self, signature: &str, _commitment: CommitmentLevel) -> Result<SubmitResult, SubmitError> {
+    async fn confirm(
+        &self,
+        signature: &str,
+        _commitment: CommitmentLevel,
+    ) -> Result<SubmitResult, SubmitError> {
         Ok(SubmitResult {
             tx_signature: Some(signature.to_string()),
             status: SubmitStatus::Confirmed,

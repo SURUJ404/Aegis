@@ -159,6 +159,8 @@ export function liveView(
   book: BookResponse | null,
   log: LogResponse | null,
   at: number | null,
+  marketSymbol?: string,
+  includeOwnOrders = true,
 ): View {
   const rows = log?.entries ?? [];
   const head = log?.head ?? 0;
@@ -168,10 +170,11 @@ export function liveView(
   const seq = at ?? Math.min(head, loaded);
 
   const st = stateAt(rows, seq);
-  const ownAsk = levels(st, "a", 20), ownBid = levels(st, "b", 20);
+  const ownAsk = includeOwnOrders ? levels(st, "a", 20) : [];
+  const ownBid = includeOwnOrders ? levels(st, "b", 20) : [];
   const asks = mergeLevels(book?.asks ?? [], ownAsk, "a");
   const bids = mergeLevels(book?.bids ?? [], ownBid, "b");
-  const m = s.market_state[0];
+  const m = s.market_state.find((market) => market.symbol === marketSymbol) ?? s.market_state[0];
   const bid = bids[0]?.px ?? num(m?.best_bid);
   const ask = asks[0]?.px ?? num(m?.best_ask);
   const mid = num(m?.mid) ?? (bid != null && ask != null ? (bid + ask) / 2 : null);

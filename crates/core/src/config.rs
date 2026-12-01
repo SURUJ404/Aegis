@@ -72,7 +72,9 @@ impl EngineConfig {
         if let Ok(v) = std::env::var("REDIS_URL") {
             self.persistence.redis_url = v;
         }
-        if let Ok(v) = std::env::var("API_BIND") {
+        if let Ok(v) = std::env::var("API_BIND")
+            .or_else(|_| std::env::var("PORT").map(|port| format!("0.0.0.0:{port}")))
+        {
             self.api.bind = v;
         }
         if let Ok(v) = std::env::var("LQ_API_TOKEN").or_else(|_| std::env::var("API_TOKEN")) {
@@ -324,6 +326,9 @@ impl Default for MarketDataConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn default_config_is_paper_only() {
@@ -360,6 +365,7 @@ mod tests {
 
     #[test]
     fn env_overrides_win_over_file() {
+        let _guard = ENV_LOCK.lock().unwrap();
         std::env::set_var("POSTGRES_URL", "postgres://override");
         std::env::set_var("REDIS_URL", "redis://override");
         std::env::set_var("API_BIND", "0.0.0.0:9999");
@@ -381,5 +387,15 @@ mod tests {
         std::env::remove_var("REDIS_URL");
         std::env::remove_var("API_BIND");
         std::env::remove_var("LQ_PERSISTENCE_ENABLED");
+    }
+
+    #[test]
+    fn render_port_is_used_when_api_bind_is_unset() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        std::env::remove_var("API_BIND");
+        std::env::set_var("PORT", "12345");
+        let cfg = EngineConfig::default().with_env_overrides();
+        std::env::remove_var("PORT");
+        assert_eq!(cfg.api.bind, "0.0.0.0:12345");
     }
 }

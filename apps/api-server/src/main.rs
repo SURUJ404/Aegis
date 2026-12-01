@@ -99,12 +99,12 @@ async fn main() -> anyhow::Result<()> {
     let disable_metrics = std::env::var("LQ_DISABLE_METRICS_PORT")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
+    let metrics = Arc::new(lq_telemetry::Metrics::new());
 
     let metrics_task = if disable_metrics {
         tracing::info!("metrics server disabled (single-port PaaS mode)");
         None
     } else {
-        let metrics = Arc::new(lq_telemetry::Metrics::new());
         let metrics_server = lq_telemetry::MetricsServer::new(Arc::clone(&metrics));
         let metrics_bind = cfg.telemetry.metrics_bind.clone();
         Some(tokio::spawn(async move {
@@ -123,7 +123,8 @@ async fn main() -> anyhow::Result<()> {
 
     let mut api = ApiState::new(state, Arc::clone(&bus))
         .with_token(cfg.api.token.clone())
-        .with_books(Arc::clone(&books));
+        .with_books(Arc::clone(&books))
+        .with_metrics(metrics);
 
     // Serve built frontend from web/dist (or LQ_WEB_DIR override).
     let web_dir_str = std::env::var("LQ_WEB_DIR").unwrap_or_else(|_| cfg.api.web_dir.clone());

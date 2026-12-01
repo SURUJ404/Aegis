@@ -1,24 +1,22 @@
-name: Aegis CI/CD & Render Auto-Deploy
+name: Aegis Production CI/CD & SRE Verification
 
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch: # Allows manual one-click deploys & health audits from GitHub UI
 
 env:
   CARGO_TERM_COLOR: always
-  # Keep warnings fatal and strip CI workspace paths from artifacts. Env
-  # RUSTFLAGS takes precedence over .cargo/config.toml, so the CI-specific
-  # remap is set here.
-  RUSTFLAGS: "-D warnings --remap-path-prefix=${{ github.workspace }}=."
+  RUSTFLAGS: "-D warnings"
 
 jobs:
   # ------------------------------------------------------------------
-  # 1. Rust Workspace Checks, Unit Tests & Zero-Alloc Invariant
+  # 1. Rust Workspace Checks, Lints, Unit Tests & Zero-Alloc Proof
   # ------------------------------------------------------------------
   rust-check:
-    name: Rust Build, Clippy & Zero-Alloc Tests
+    name: Rust Build, Clippy & Zero-Alloc Invariant
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -74,10 +72,10 @@ jobs:
         run: npm run build
 
   # ------------------------------------------------------------------
-  # 3. Verify Docker Image Compiles Cleanly (Prevents Broken Render Deploys)
+  # 3. Verify Multi-Stage Docker Image & Container Boot Smoke Test
   # ------------------------------------------------------------------
   docker-verify:
-    name: Verify Multi-Stage Docker Build
+    name: Verify Multi-Stage Docker Image & Local Container Boot
     runs-on: ubuntu-latest
     needs: [rust-check, web-check]
     steps:
@@ -87,31 +85,89 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Test Docker build (no push)
+      - name: Build local Docker image
         uses: docker/build-push-action@v6
         with:
           context: .
           file: ./docker/Dockerfile
-          push: false
+          load: true
+          tags: aegis-ci:verify
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      - name: Smoke-test container startup & /health endpoint inside CI
+        run: |
+          docker run -d --name aegis-smoke -p 8080:8080 -e PORT=8080 -e LQ_DEMO_MODE=true aegis-ci:verify
+          for i in $(seq 1 15); do
+            if curl --fail --silent http://localhost:8080/health > /dev/null; then
+              echo "Container passed local /health check!"
+              docker rm -f aegis-smoke
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Container failed health check. Logs:"
+          docker logs aegis-smoke
+          docker rm -f aegis-smoke
+          exit 1
+
   # ------------------------------------------------------------------
-  # 4. Trigger Render Deploy Only After All Checks Pass
+  # 4. Trigger Render Deployment & Verify Live Production Endpoint
   # ------------------------------------------------------------------
-  deploy-render:
-    name: Deploy to Render
+  deploy-and-verify-render:
+    name: Deploy to Render & Verify Live Production
     runs-on: ubuntu-latest
     needs: [docker-verify]
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    if: (github.ref == 'refs/heads/main' && github.event_name == 'push') || github.event_name == 'workflow_dispatch'
+    environment:
+      name: production
+      url: ${{ secrets.RENDER_APP_URL }}
     steps:
       - name: Trigger Render Deploy Hook
+        id: trigger
         env:
           RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
         run: |
           if [ -z "$RENDER_DEPLOY_HOOK_URL" ]; then
-            echo "RENDER_DEPLOY_HOOK_URL secret is not set"
+            echo "ERROR: RENDER_DEPLOY_HOOK_URL secret is missing."
             exit 1
           fi
-          curl --fail --silent --show-error -X POST "$RENDER_DEPLOY_HOOK_URL"
-          echo "Render deployment triggered successfully."
+          RESPONSE=$(curl --fail --silent --show-error -X POST "$RENDER_DEPLOY_HOOK_URL")
+          echo "Deploy triggered: $RESPONSE"
+
+      - name: Wait for Render build & rollout to complete
+        run: sleep 45
+
+      - name: Poll live production /health & frontend root until healthy
+        env:
+          RENDER_APP_URL: ${{ secrets.RENDER_APP_URL }}
+        run: |
+          if [ -z "$RENDER_APP_URL" ]; then
+            echo "RENDER_APP_URL secret not set; skipping live HTTP verification."
+            exit 0
+          fi
+
+          MAX_RETRIES=30
+          SLEEP_SEC=10
+
+          for i in $(seq 1 $MAX_RETRIES); do
+            HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" "$RENDER_APP_URL/health" || echo "000")
+            if [ "$HTTP_CODE" = "200" ]; then
+              echo "✅ Live production /health responded 200 OK on attempt $i."
+              # Verify the compiled React frontend is also served at /
+              UI_CODE=$(curl -s -o /dev/null -w "%{http_code}" "$RENDER_APP_URL/" || echo "000")
+              echo "✅ Live Web Terminal root / responded HTTP $UI_CODE."
+
+              # Write deployment summary to GitHub Actions Step Summary
+              echo "### 🚀 Aegis Production Deployment Verified" >> $GITHUB_STEP_SUMMARY
+              echo "- **Live URL:** $RENDER_APP_URL" >> $GITHUB_STEP_SUMMARY
+              echo "- **Health Status:** \`200 OK\`" >> $GITHUB_STEP_SUMMARY
+              echo "- **Frontend Status:** \`$UI_CODE\`" >> $GITHUB_STEP_SUMMARY
+              exit 0
+            fi
+            echo "Attempt $i/$MAX_RETRIES: status $HTTP_CODE — waiting ${SLEEP_SEC}s for Render rollout..."
+            sleep $SLEEP_SEC
+          done
+
+          echo "❌ Production verification timed out after $((MAX_RETRIES * SLEEP_SEC)) seconds."
+          exit 1

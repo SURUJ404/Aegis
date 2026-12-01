@@ -11,6 +11,8 @@ lq-core = { path = "../core" }
 lq-sequencer = { path = "../sequencer" }
 lq-clob = { path = "../clob" }
 lq-orderbook = { path = "../orderbook" }
+lq-telemetry = { path = "../telemetry" }
+lq-solana-mempool = { path = "../solana/mempool" }
 axum = { workspace = true, features = ["ws"] }
 tokio = { workspace = true }
 serde = { workspace = true }

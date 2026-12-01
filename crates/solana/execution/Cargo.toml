@@ -8,17 +8,22 @@ description = "Solana execution layer — order intent, transaction building, su
 [dependencies]
 lq-types = { path = "../../types" }
 lq-core = { path = "../../core" }
-lq-execution = { path = "../../execution" }
 lq-solana-types = { path = "../types" }
 
 tokio = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 tracing = { workspace = true }
-anyhow = { workspace = true }
 uuid = { workspace = true }
 rust_decimal = { workspace = true }
 thiserror = { workspace = true }
 async-trait = { workspace = true }
+reqwest = { workspace = true }
+tokio-tungstenite = { workspace = true }
+futures-util = { workspace = true }
+base64 = "0.22"
+bs58 = "0.5"
+ed25519-dalek = { version = "2.1", features = ["rand_core", "zeroize"] }
 
 [lints]
 workspace = true
