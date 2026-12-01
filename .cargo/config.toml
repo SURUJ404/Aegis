@@ -1,0 +1,18 @@
+# Strip build-machine filesystem paths from release binaries.
+#
+# rustc embeds absolute source/registry/toolchain paths into panic messages and
+# debug strings. Remapping the local workspace, cargo registry, and rustup
+# toolchains to neutral virtual roots keeps usernames and directory layouts out
+# of shipped artifacts.
+#
+# The workspace path below matches this checkout. If you build elsewhere, either
+# update it or override it with:
+#   cargo build --release --config 'build.rustflags=["--remap-path-prefix", "/your/repo=."]'
+#
+# CI additionally sets RUSTFLAGS to remap $GITHUB_WORKSPACE at build time.
+[build]
+rustflags = [
+  "--remap-path-prefix=C:\\Users\\Surujkalita\\Documents\\aegis=.",
+  "--remap-path-prefix=C:\\Users\\Surujkalita\\.cargo\\registry=/cargo/registry",
+  "--remap-path-prefix=C:\\Users\\Surujkalita\\.rustup=/rustup",
+]

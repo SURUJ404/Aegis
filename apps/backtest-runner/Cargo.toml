@@ -24,3 +24,5 @@ serde_json = { workspace = true }
 rust_decimal = { workspace = true }
 rust_decimal_macros = { workspace = true }
 dotenvy = { workspace = true }
+[lints]
+workspace = true

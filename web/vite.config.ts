@@ -10,6 +10,18 @@ const apiTarget = process.env.LQ_API_PROXY ?? "http://127.0.0.1:8080";
 
 export default defineConfig({
   plugins: [react()],
+  // Production bundles expose neither readable source maps nor internal
+  // debug logging. `drop` removes debugger statements; `pure` lets esbuild
+  // discard `console.debug(...)` calls that have no side effects.
+  build: {
+    sourcemap: false,
+    minify: "esbuild",
+    target: "es2022",
+  },
+  esbuild: {
+    drop: ["debugger"],
+    pure: ["console.debug"],
+  },
   server: {
     port: 5173,
     proxy: {

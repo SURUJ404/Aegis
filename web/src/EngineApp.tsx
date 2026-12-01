@@ -1,13 +1,15 @@
 import { useEffect, useReducer, useRef, useState } from "react";
 import type { CSSProperties, PointerEvent as RPE } from "react";
 import { killSwitch, postControl, startPolling } from "./api";
-import type { Snapshot } from "./types";
+import { useOrderBookStream } from "./hooks/useOrderBookStream";
+import type { BookResponse, Snapshot } from "./types";
 import { createSim, viewOf, type Entry, type Lvl, type Side } from "./sim";
 import { liveView } from "./live";
 
 const demo = new URLSearchParams(location.search).has("demo");
 const sim = demo ? createSim() : null;
 const f = (n: number | null, d = 1) => (n === null ? "–" : n.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d }));
+const ns = (v: number) => (v <= 0 ? "–" : v < 1_000 ? `${v}ns` : v < 1_000_000 ? `${(v / 1_000).toFixed(1)}µs` : `${(v / 1_000_000).toFixed(2)}ms`);
 const css = (n: string) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const color = (s: Side) => `var(--${s === "b" ? "bid" : "ask"})`;
 
@@ -26,6 +28,7 @@ export default function EngineApp() {
   followRef.current = follow;
   const len = sim ? sim.log.length : snap?.log?.head ?? 0;
   const st = snap?.state ?? null;
+  const stream = useOrderBookStream("/api/v1/stream", "/healthz");
 
   // Scrub to `p`; parking on the head resumes following the live log.
   const setP = (p: number) => {
@@ -59,7 +62,15 @@ export default function EngineApp() {
     return () => clearTimeout(t);
   }, [msg]);
 
-  const v = sim ? viewOf(sim, P) : snap ? liveView(snap.state, snap.book, snap.log, follow ? null : P) : null;
+  const liveBook: BookResponse | null =
+    !sim && snap && stream.mode === "LIVE_RUST_ENGINE" && stream.bids.length
+      ? {
+          seq: snap.book?.seq ?? 0,
+          bids: stream.bids.map((l) => ({ price: String(l.price), qty: String(l.size) })),
+          asks: stream.asks.map((l) => ({ price: String(l.price), qty: String(l.size) })),
+        }
+      : snap?.book ?? null;
+  const v = sim ? viewOf(sim, P) : snap ? liveView(snap.state, liveBook, snap.log, follow ? null : P) : null;
   const live = sim ? P === len : follow, canTrade = !!sim && live;
 
   useEffect(() => {
@@ -129,6 +140,10 @@ export default function EngineApp() {
         <span className="pill">{demo ? "Demo data" : "Paper mode"}</span>
         {!sim && st && <span className={`pill${st.strategy_running ? " run" : ""}`}>{st.strategy_running ? "Running" : "Stopped"}</span>}
         {v.halted && <span className="pill halt">Halted{st?.risk.halt_reason ? `: ${st.risk.halt_reason}` : ""}</span>}
+        <span className="pill num" data-testid="latency" title="Engine hot-path latency: p50 / p99 / p99.9">
+          {stream.mode === "LIVE_RUST_ENGINE" ? "Live" : "Sim"} · p50 {ns(stream.latency.p50_ns)} · p99{" "}
+          {ns(stream.latency.p99_ns)} · p99.9 {ns(stream.latency.p999_ns)}
+        </span>
         <div className="mid num">{f(v.mid)}</div>
       </header>
 

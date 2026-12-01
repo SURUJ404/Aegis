@@ -14,9 +14,16 @@ lq-types = { path = "../../crates/types" }
 lq-core = { path = "../../crates/core" }
 lq-api = { path = "../../crates/api" }
 lq-telemetry = { path = "../../crates/telemetry" }
+lq-simulator = { path = "../../crates/simulator" }
+lq-orderbook = { path = "../../crates/orderbook" }
+lq-exchange = { path = "../../crates/exchange" }
 tokio = { workspace = true }
 tracing = { workspace = true }
 anyhow = { workspace = true }
 clap = { workspace = true }
 dotenvy = { workspace = true }
 axum = { workspace = true }
+rust_decimal = { workspace = true }
+rust_decimal_macros = { workspace = true }
+[lints]
+workspace = true

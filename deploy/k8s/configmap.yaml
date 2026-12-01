@@ -27,7 +27,8 @@ data:
 
     [persistence]
     enabled = false
-    postgres_url = "postgres://lq:lq@postgres:5432/liquidity"
+    # Override with the POSTGRES_URL / REDIS_URL environment variables.
+    postgres_url = "postgres://USER:PASSWORD@postgres:5432/liquidity"
     redis_url = "redis://redis:6379"
   prometheus.yml: |
     global:

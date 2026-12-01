@@ -173,8 +173,13 @@ impl Wal {
     /// during recovery). Returns the previous length.
     pub fn truncate(&mut self, len: u64) -> Result<u64, WalError> {
         let prev = self.len;
-        self.file.set_len(len)?;
-        self.file.sync_data()?;
+        // Open a dedicated write handle: the long-lived append handle is not
+        // guaranteed `FILE_WRITE_DATA` on Windows, and `set_len` needs it.
+        {
+            let file = OpenOptions::new().write(true).open(&self.path)?;
+            file.set_len(len)?;
+            file.sync_data()?;
+        }
         self.file.seek(SeekFrom::End(0))?;
         self.len = len;
         Ok(prev)
@@ -185,39 +190,44 @@ impl Wal {
     pub fn recover_tail(&mut self) -> Result<(usize, u64), WalError> {
         let mut good_end = 0u64;
         let mut count = 0usize;
-        let mut file = File::open(&self.path)?;
-        let file_len = file.metadata()?.len();
-        let mut offset = 0u64;
+        // Scan through a separate read handle, then drop it before truncating:
+        // on Windows an open handle blocks `set_len` with `Access denied`.
+        let file_len = {
+            let mut file = File::open(&self.path)?;
+            let file_len = file.metadata()?.len();
+            let mut offset = 0u64;
 
-        while offset + HEADER_LEN as u64 <= file_len {
-            let mut header = [0u8; HEADER_LEN];
-            if file.read_exact(&mut header).is_err() {
-                break;
+            while offset + HEADER_LEN as u64 <= file_len {
+                let mut header = [0u8; HEADER_LEN];
+                if file.read_exact(&mut header).is_err() {
+                    break;
+                }
+                let len = u32::from_le_bytes(header[0..4].try_into().unwrap());
+                let crc = u32::from_le_bytes(header[4..8].try_into().unwrap());
+                if len > MAX_RECORD_LEN {
+                    break;
+                }
+                let payload_start = offset + HEADER_LEN as u64;
+                if payload_start + len as u64 > file_len {
+                    break;
+                }
+                let mut payload = vec![0u8; len as usize];
+                if file.read_exact(&mut payload).is_err() {
+                    break;
+                }
+                if crc32fast::hash(&payload) != crc {
+                    break;
+                }
+                if decode_entry(&payload).is_err() {
+                    break;
+                }
+                count += 1;
+                good_end = payload_start + len as u64;
+                offset = good_end;
+                let _ = file.seek(SeekFrom::Start(offset));
             }
-            let len = u32::from_le_bytes(header[0..4].try_into().unwrap());
-            let crc = u32::from_le_bytes(header[4..8].try_into().unwrap());
-            if len > MAX_RECORD_LEN {
-                break;
-            }
-            let payload_start = offset + HEADER_LEN as u64;
-            if payload_start + len as u64 > file_len {
-                break;
-            }
-            let mut payload = vec![0u8; len as usize];
-            if file.read_exact(&mut payload).is_err() {
-                break;
-            }
-            if crc32fast::hash(&payload) != crc {
-                break;
-            }
-            if decode_entry(&payload).is_err() {
-                break;
-            }
-            count += 1;
-            good_end = payload_start + len as u64;
-            offset = good_end;
-            let _ = file.seek(SeekFrom::Start(offset));
-        }
+            file_len
+        };
 
         let truncated = file_len.saturating_sub(good_end);
         if truncated > 0 {

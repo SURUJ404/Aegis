@@ -1,0 +1,18 @@
+# Render blueprint: one free Docker web service running the unified Aegis
+# binary in demo mode. Render injects $PORT, which the server binds on
+# 0.0.0.0; the Prometheus side-port is disabled so only one port is needed.
+services:
+  - type: web
+    name: aegis
+    runtime: docker
+    plan: free
+    region: oregon
+    dockerfilePath: ./docker/Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: LQ_DEMO_MODE
+        value: "true"
+      - key: LQ_DISABLE_METRICS_PORT
+        value: "true"

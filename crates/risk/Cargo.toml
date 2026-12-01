@@ -21,3 +21,5 @@ rust_decimal_macros = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 parking_lot = { workspace = true }
+[lints]
+workspace = true

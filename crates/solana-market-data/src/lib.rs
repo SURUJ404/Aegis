@@ -7,7 +7,9 @@ pub mod ws;
 
 pub use adapter::{SolanaFeedConfig, SolanaMarketDataAdapter};
 pub use decoder::SolanaEventDecoder;
-pub use geyser::{run_geyser_feed, GeyserClient, GeyserConfig, GeyserEventSource};
+pub use geyser::{
+    run_geyser_feed, GeyserAccountUpdate, GeyserClient, GeyserConfig, GeyserEventSource,
+};
 pub use models::{
     NormalizedSolanaEvent, SolanaEventMetadata, SolanaEventPayload, SolanaEventType, SolanaMarket,
     SolanaProtocol,

@@ -106,7 +106,7 @@ restapis/Dockerfile ──► Python analysis API
 ### 4.4 Intentional non-changes (documented, not bugs)
 
 - Permissive CORS default in `crates/api` — deliberate (code comment), reviewed OK.
-- `docker-compose` dev creds (`lq:lq`), Grafana anonymous, published 5432/6379 — local-dev scope only, not a prod path.
+- `docker-compose` dev creds are supplied via `.env` (see `.env.example`), Grafana anonymous, published 5432/6379 — local-dev scope only, not a prod path.
 - mypy: 3 missing-stub errors — environment baseline (yfinance ships no stubs), unchanged by this work.
 
 ---

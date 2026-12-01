@@ -682,9 +682,15 @@ impl OrderBookImpl for ArrayBackedBook {
         let mut count = 0;
         match side {
             Side::Bid => {
-                for i in (self.bid_min_idx..=self.bid_max_idx).rev() {
-                    if self.bid_array[i] > 0 {
-                        sum += qty_from_u64(self.bid_array[i]);
+                for &qty in self
+                    .bid_array
+                    .iter()
+                    .take(self.bid_max_idx + 1)
+                    .skip(self.bid_min_idx)
+                    .rev()
+                {
+                    if qty > 0 {
+                        sum += qty_from_u64(qty);
                         count += 1;
                         if count >= levels {
                             break;
@@ -693,9 +699,14 @@ impl OrderBookImpl for ArrayBackedBook {
                 }
             }
             Side::Ask => {
-                for i in self.ask_min_idx..=self.ask_max_idx {
-                    if self.ask_array[i] > 0 {
-                        sum += qty_from_u64(self.ask_array[i]);
+                for &qty in self
+                    .ask_array
+                    .iter()
+                    .take(self.ask_max_idx + 1)
+                    .skip(self.ask_min_idx)
+                {
+                    if qty > 0 {
+                        sum += qty_from_u64(qty);
                         count += 1;
                         if count >= levels {
                             break;
@@ -733,15 +744,25 @@ impl OrderBookImpl for ArrayBackedBook {
         let mut count = 0;
         match side {
             Side::Bid => {
-                for i in self.bid_min_idx..=self.bid_max_idx {
-                    if self.bid_array[i] > 0 {
+                for &qty in self
+                    .bid_array
+                    .iter()
+                    .take(self.bid_max_idx + 1)
+                    .skip(self.bid_min_idx)
+                {
+                    if qty > 0 {
                         count += 1;
                     }
                 }
             }
             Side::Ask => {
-                for i in self.ask_min_idx..=self.ask_max_idx {
-                    if self.ask_array[i] > 0 {
+                for &qty in self
+                    .ask_array
+                    .iter()
+                    .take(self.ask_max_idx + 1)
+                    .skip(self.ask_min_idx)
+                {
+                    if qty > 0 {
                         count += 1;
                     }
                 }

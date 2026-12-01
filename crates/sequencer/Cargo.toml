@@ -31,3 +31,6 @@ lq-types = { path = "../types" }
 [[bench]]
 name = "sequencer"
 harness = false
+
+[lints]
+workspace = true

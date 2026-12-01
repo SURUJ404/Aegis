@@ -7,8 +7,11 @@
 //! - [`metrics::MetricsServer`] — an axum endpoint exposing `/metrics` and
 //!   `/healthz`.
 
+pub mod latency;
 pub mod logging;
 pub mod metrics;
 
+pub use latency::EngineLatencyTracker;
 pub use logging::init_logging;
+pub use lq_core::state::LatencySnapshot;
 pub use metrics::{Metrics, MetricsServer, TelemetryError};

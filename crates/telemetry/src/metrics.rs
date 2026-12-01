@@ -309,7 +309,7 @@ impl Metrics {
 
         let risk = state.risk_snapshot();
         self.halted
-            .with_label_values(&[])
+            .with_label_values(&[] as &[&str])
             .set(i64::from(risk.halted));
         self.strategy_running
             .with_label_values(&["market_making"])

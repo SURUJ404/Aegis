@@ -11,6 +11,7 @@ services:
       - "19100:9100"
     environment:
       LQ_CONFIG: /config/lq.toml
+      POSTGRES_URL: postgres://${POSTGRES_USER:-lq}:${POSTGRES_PASSWORD:-change_me_in_production}@postgres:5432/${POSTGRES_DB:-liquidity}
     volumes:
       - ./config:/config
     depends_on:
@@ -28,6 +29,7 @@ services:
     image: lq/market-data-service:0.1.0
     environment:
       LQ_CONFIG: /config/lq.toml
+      POSTGRES_URL: postgres://${POSTGRES_USER:-lq}:${POSTGRES_PASSWORD:-change_me_in_production}@postgres:5432/${POSTGRES_DB:-liquidity}
     volumes:
       - ./config:/config
     depends_on:
@@ -39,9 +41,9 @@ services:
   postgres:
     image: postgres:16-alpine
     environment:
-      POSTGRES_USER: lq
-      POSTGRES_PASSWORD: lq
-      POSTGRES_DB: liquidity
+      POSTGRES_USER: ${POSTGRES_USER:-lq}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_in_production}
+      POSTGRES_DB: ${POSTGRES_DB:-liquidity}
     ports:
       - "5432:5432"
     volumes:

@@ -5,6 +5,7 @@ import EquityChart from "./components/EquityChart";
 import Metrics from "./components/Metrics";
 import Screener, { type SortDir, type SortKey } from "./components/Screener";
 import { DEBOUNCE_MS, WAKING_MS } from "./config";
+import { useOrderBookStream } from "./hooks/useOrderBookStream";
 import { EM_DASH, fmtDate, fmtInt, fmtNum, isMissing } from "./format";
 import {
   fetchHealth,
@@ -33,6 +34,7 @@ const TABS: { id: TabId | "live" | "portfolio"; label: string; disabled?: boolea
 ];
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+const ns = (v: number) => (v <= 0 ? "–" : v < 1_000 ? `${v}ns` : v < 1_000_000 ? `${(v / 1_000).toFixed(1)}µs` : `${(v / 1_000_000).toFixed(2)}ms`);
 
 function alignBars(all: Bar[], dates: string[]): Bar[] {
   if (!dates.length || !all.length) return all;
@@ -78,6 +80,7 @@ export default function Terminal() {
   const tickerRef = useRef<HTMLInputElement>(null);
   const seqRef = useRef(0);
   const barsRef = useRef<{ symbol: string; bars: Bar[] }>({ symbol: "", bars: [] });
+  const engine = useOrderBookStream("/api/v1/stream", "/healthz");
 
   const blocked =
     strategy === "ma" && a >= b
@@ -271,6 +274,10 @@ export default function Terminal() {
         <span className="tag">Trading Terminal</span>
         <span className="pill" data-testid="health">
           {health ? `API ok · ${health.data_source}` : "API unreachable"}
+        </span>
+        <span className="pill num" data-testid="engine-latency" title="Engine hot-path latency: p50 / p99 / p99.9">
+          {engine.mode === "LIVE_RUST_ENGINE" ? "engine" : "sim"} · p50 {ns(engine.latency.p50_ns)} · p99{" "}
+          {ns(engine.latency.p99_ns)} · p99.9 {ns(engine.latency.p999_ns)}
         </span>
         <span className="pill num">{symbol}</span>
         {source === "local" && (

@@ -24,3 +24,6 @@ web/playwright-report/
 secrets/
 .env
 *.log
+dist-locked/
+*.zip
+*.7z

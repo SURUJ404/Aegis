@@ -21,6 +21,11 @@ id_ed25519
 *.token
 .envrc
 
+# Packaged / encrypted release archives
+*.zip
+*.7z
+dist-locked/
+
 # Logs / data
 *.log
 /data/

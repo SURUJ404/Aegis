@@ -26,7 +26,7 @@ Binaries: `trading-engine`, `market-data-service`, `simulate`, `backtest`,
 
 `docker/docker-compose.yml` runs the full stack:
 
-- `postgres` (persistence), `redis` (hot state) — default creds `lq:lq`
+- `postgres` (persistence), `redis` (hot state) — set credentials via `.env` (see `.env.example`)
 - `trading-engine` with `persistence.enabled = true`
 - `dashboard` (nginx serving the Vite dashboard, proxying `/api` to the
   engine) on `:18000`

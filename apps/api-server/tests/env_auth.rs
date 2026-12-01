@@ -25,7 +25,7 @@ fn base_port() -> u16 {
     21_000 + (std::process::id() as u16 % 1_500)
 }
 
-fn start(port: u16, envs: &[(&str, String)], args: &[&str]) -> Server {
+fn start(_port: u16, envs: &[(&str, String)], args: &[&str]) -> Server {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_api-server"));
     for (k, v) in envs {
         cmd.env(k, v);
@@ -78,7 +78,8 @@ fn api_bind_env_is_honored_without_config_file() {
 #[test]
 fn api_token_env_enables_auth_when_config_file_present() {
     let port = base_port() + 2;
-    let cfg_path = std::env::temp_dir().join(format!("aegis-auth-test-{}.toml", std::process::id()));
+    let cfg_path =
+        std::env::temp_dir().join(format!("aegis-auth-test-{}.toml", std::process::id()));
     std::fs::write(&cfg_path, "mode = \"paper\"\n").expect("write temp config");
 
     let mut srv = start(
@@ -96,7 +97,10 @@ fn api_token_env_enables_auth_when_config_file_present() {
     // Wrong token also refuses.
     assert_eq!(http_status(port, "/api/v1/state", Some("wrong")), 401);
     // Correct token passes.
-    assert_eq!(http_status(port, "/api/v1/state", Some("s3cret-env-token")), 200);
+    assert_eq!(
+        http_status(port, "/api/v1/state", Some("s3cret-env-token")),
+        200
+    );
     // Liveness stays open.
     assert_eq!(http_status(port, "/healthz", None), 200);
 

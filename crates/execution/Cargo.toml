@@ -17,3 +17,5 @@ parking_lot = { workspace = true }
 rand = { workspace = true }
 tokio = { workspace = true }
 async-trait = { workspace = true }
+[lints]
+workspace = true

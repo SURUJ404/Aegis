@@ -75,7 +75,7 @@ impl EngineConfig {
         if let Ok(v) = std::env::var("API_BIND") {
             self.api.bind = v;
         }
-        if let Ok(v) = std::env::var("API_TOKEN") {
+        if let Ok(v) = std::env::var("LQ_API_TOKEN").or_else(|_| std::env::var("API_TOKEN")) {
             self.api.token = (!v.is_empty()).then_some(v);
         }
         if let Ok(v) = std::env::var("LQ_WEB_DIR") {
@@ -295,7 +295,7 @@ impl Default for PersistenceConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            postgres_url: "postgres://lq:lq@localhost:5432/liquidity".to_string(),
+            postgres_url: "postgres://USER:PASSWORD@localhost:5432/liquidity".to_string(),
             redis_url: "redis://localhost:6379".to_string(),
         }
     }

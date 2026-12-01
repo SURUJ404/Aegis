@@ -1,7 +1,7 @@
 use anyhow::Result;
 use lq_types::Side;
 use rust_decimal::Decimal;
-use solana_sdk::pubkey::Pubkey;
+use solana_pubkey::Pubkey;
 use std::sync::Mutex;
 
 use crate::models::{

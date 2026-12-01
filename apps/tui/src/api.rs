@@ -45,7 +45,10 @@ pub struct EngineClient {
 
 impl EngineClient {
     pub fn new(base: impl Into<String>) -> anyhow::Result<Self> {
-        Ok(Self { base: base.into(), http: http()? })
+        Ok(Self {
+            base: base.into(),
+            http: http()?,
+        })
     }
 
     pub async fn state(&self) -> Result<StateSummary, String> {
@@ -167,7 +170,10 @@ pub struct QuantClient {
 
 impl QuantClient {
     pub fn new(base: impl Into<String>) -> anyhow::Result<Self> {
-        Ok(Self { base: base.into(), http: http()? })
+        Ok(Self {
+            base: base.into(),
+            http: http()?,
+        })
     }
 
     pub async fn health(&self) -> Result<QuantHealth, String> {
@@ -181,7 +187,11 @@ impl QuantClient {
     pub async fn screen(&self, strategy: &str, a: i32, b: i32) -> Result<Vec<ScreenRow>, String> {
         self.http
             .get(format!("{}/screen", self.base))
-            .query(&[("strategy", strategy), ("a", &a.to_string()), ("b", &b.to_string())])
+            .query(&[
+                ("strategy", strategy),
+                ("a", &a.to_string()),
+                ("b", &b.to_string()),
+            ])
             .send()
             .await
             .map_err(err)?

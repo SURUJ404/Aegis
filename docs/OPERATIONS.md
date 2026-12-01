@@ -65,7 +65,7 @@ token = ""                # optional: require Authorization: Bearer <token>
 
 [persistence]
 enabled = false
-postgres_url = "postgres://lq:lq@localhost:5432/liquidity"
+postgres_url = "postgres://USER:PASSWORD@localhost:5432/liquidity"
 redis_url = "redis://localhost:6379"
 
 [market_data]

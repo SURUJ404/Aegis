@@ -22,5 +22,6 @@ bind = "0.0.0.0:8080"
 
 [persistence]
 enabled = true
-postgres_url = "postgres://lq:lq@postgres:5432/liquidity"
+# Override with POSTGRES_URL / REDIS_URL environment variables in deployment.
+postgres_url = "postgres://USER:PASSWORD@postgres:5432/liquidity"
 redis_url = "redis://redis:6379"

@@ -67,7 +67,13 @@ fn draw_header(frame: &mut Frame<'_>, app: &App, area: Rect) {
         .unwrap_or_else(|| "—".into());
 
     let line = Line::from(vec![
-        Span::styled(" Aegis ", Style::default().fg(Color::Black).bg(CYAN).add_modifier(Modifier::BOLD)),
+        Span::styled(
+            " Aegis ",
+            Style::default()
+                .fg(Color::Black)
+                .bg(CYAN)
+                .add_modifier(Modifier::BOLD),
+        ),
         Span::raw("  engine "),
         dot(app.engine.up),
         Span::raw(if app.engine.up { " up" } else { " down" }),
@@ -90,7 +96,12 @@ fn draw_tabs(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let tabs = Tabs::new(titles)
         .select(app.tab.index())
         .style(Style::default().fg(DIM))
-        .highlight_style(Style::default().fg(Color::Black).bg(CYAN).add_modifier(Modifier::BOLD));
+        .highlight_style(
+            Style::default()
+                .fg(Color::Black)
+                .bg(CYAN)
+                .add_modifier(Modifier::BOLD),
+        );
     frame.render_widget(tabs, area);
 }
 
@@ -100,10 +111,7 @@ fn draw_status(frame: &mut Frame<'_>, app: &App, area: Rect) {
             format!("  kill reason: {buf}▌   (Enter submits, Esc cancels)"),
             Style::default().fg(Color::Black).bg(RED),
         ),
-        None => (
-            format!("  {}", app.status),
-            Style::default().fg(DIM),
-        ),
+        None => (format!("  {}", app.status), Style::default().fg(DIM)),
     };
     frame.render_widget(Paragraph::new(text).style(style), area);
 }
@@ -184,8 +192,10 @@ fn draw_engine(frame: &mut Frame<'_>, app: &App, area: Rect) {
         frame.render_widget(placeholder("no orders"), rows[2]);
         return;
     }
-    let header = Row::new(["Id", "Symbol", "Side", "Type", "Qty", "Filled", "Price", "Status"])
-        .style(Style::default().fg(YELLOW).add_modifier(Modifier::BOLD));
+    let header = Row::new([
+        "Id", "Symbol", "Side", "Type", "Qty", "Filled", "Price", "Status",
+    ])
+    .style(Style::default().fg(YELLOW).add_modifier(Modifier::BOLD));
     let body = state.orders.iter().map(|o| {
         let status_style = if o.status.is_terminal() {
             match o.status.as_str() {
@@ -196,10 +206,11 @@ fn draw_engine(frame: &mut Frame<'_>, app: &App, area: Rect) {
         } else {
             Style::default().fg(CYAN)
         };
-        let price = o
-            .price
-            .map(|p| p.to_string())
-            .unwrap_or_else(|| o.avg_fill_price.map(|p| p.to_string()).unwrap_or_else(|| "mkt".into()));
+        let price = o.price.map(|p| p.to_string()).unwrap_or_else(|| {
+            o.avg_fill_price
+                .map(|p| p.to_string())
+                .unwrap_or_else(|| "mkt".into())
+        });
         Row::new(vec![
             Span::raw(o.order_id.to_string()[..8].to_string()),
             Span::raw(o.symbol.to_string()),
@@ -238,7 +249,11 @@ fn draw_risk(frame: &mut Frame<'_>, app: &App, area: Rect) {
     match app.engine.state.as_ref() {
         Some(s) => {
             let r = &s.risk;
-            lines.push(kv("armed", if r.armed { "yes" } else { "NO" }, if r.armed { GREEN } else { RED }));
+            lines.push(kv(
+                "armed",
+                if r.armed { "yes" } else { "NO" },
+                if r.armed { GREEN } else { RED },
+            ));
             lines.push(kv(
                 "halted",
                 if r.halted { "YES" } else { "no" },
@@ -251,7 +266,10 @@ fn draw_risk(frame: &mut Frame<'_>, app: &App, area: Rect) {
             ));
             lines.push(kv("updated", fmt_ts(r.updated_at.as_u64()), DIM));
         }
-        None => lines.push(Line::from(Span::styled("no engine state", Style::default().fg(DIM)))),
+        None => lines.push(Line::from(Span::styled(
+            "no engine state",
+            Style::default().fg(DIM),
+        ))),
     }
     frame.render_widget(
         Paragraph::new(lines).block(Block::bordered().title(" Risk ")),
@@ -265,7 +283,11 @@ fn draw_summary(frame: &mut Frame<'_>, app: &App, area: Rect) {
         Some(s) => {
             lines.push(kv(
                 "strategy",
-                if s.strategy_running { "running" } else { "stopped" },
+                if s.strategy_running {
+                    "running"
+                } else {
+                    "stopped"
+                },
                 if s.strategy_running { GREEN } else { YELLOW },
             ));
             lines.push(kv("uptime", fmt_uptime(s.uptime_ms), Color::White));
@@ -277,7 +299,10 @@ fn draw_summary(frame: &mut Frame<'_>, app: &App, area: Rect) {
                 s.market_state.len()
             )));
         }
-        None => lines.push(Line::from(Span::styled("no engine state", Style::default().fg(DIM)))),
+        None => lines.push(Line::from(Span::styled(
+            "no engine state",
+            Style::default().fg(DIM),
+        ))),
     }
     lines.push(Line::from(vec![
         Span::raw("control   "),
@@ -300,8 +325,8 @@ fn draw_summary(frame: &mut Frame<'_>, app: &App, area: Rect) {
 
 fn draw_screener(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let q = &app.quant;
-    let rows = ratatui::layout::Layout::vertical([Constraint::Length(1), Constraint::Min(5)])
-        .split(area);
+    let rows =
+        ratatui::layout::Layout::vertical([Constraint::Length(1), Constraint::Min(5)]).split(area);
 
     let strategy = crate::api::STRATEGIES[q.screen_strategy];
     let busy = if q.screen_busy { "  …screening" } else { "" };
@@ -338,7 +363,11 @@ fn draw_screener(frame: &mut Frame<'_>, app: &App, area: Rect) {
             Span::raw(r.symbol.clone()),
             Span::raw(r.price.map(fmt_n).unwrap_or_else(|| "--".into())),
             Span::raw(r.ret_1m.map(fmt_pct).unwrap_or_else(|| "--".into())),
-            Span::raw(r.rsi14.map(|v| format!("{v:.1}")).unwrap_or_else(|| "--".into())),
+            Span::raw(
+                r.rsi14
+                    .map(|v| format!("{v:.1}"))
+                    .unwrap_or_else(|| "--".into()),
+            ),
             Span::raw(r.vs_sma50.map(fmt_pct).unwrap_or_else(|| "--".into())),
             Span::styled(r.signal.clone(), sig_style),
         ])
@@ -358,8 +387,8 @@ fn draw_screener(frame: &mut Frame<'_>, app: &App, area: Rect) {
     .block(Block::bordered().title(" Screener "))
     .row_highlight_style(Style::default().add_modifier(Modifier::REVERSED))
     .highlight_symbol(">> ");
-    let mut st =
-        ratatui::widgets::TableState::default().with_selected(Some(q.screen_sel.min(q.screen.len() - 1)));
+    let mut st = ratatui::widgets::TableState::default()
+        .with_selected(Some(q.screen_sel.min(q.screen.len() - 1)));
     frame.render_stateful_widget(table, rows[1], &mut st);
 }
 
@@ -373,13 +402,23 @@ fn draw_backtest(frame: &mut Frame<'_>, app: &App, area: Rect) {
         .split(area);
 
     // ---- form
-    let symbol = q.symbols.get(q.bt_symbol).cloned().unwrap_or_else(|| "—".into());
-    let values = [symbol,
+    let symbol = q
+        .symbols
+        .get(q.bt_symbol)
+        .cloned()
+        .unwrap_or_else(|| "—".into());
+    let values = [
+        symbol,
         crate::api::STRATEGIES[q.bt_strategy].to_string(),
         q.bt_a.to_string(),
         q.bt_b.to_string(),
         format!("{:.1}", q.bt_cost_bps),
-        if q.bt_busy { "running…".into() } else { "run".into() }];
+        if q.bt_busy {
+            "running…".into()
+        } else {
+            "run".into()
+        },
+    ];
     let lines: Vec<Line> = BT_FIELDS
         .iter()
         .zip(values.iter())
@@ -388,7 +427,10 @@ fn draw_backtest(frame: &mut Frame<'_>, app: &App, area: Rect) {
             let focused = i == q.bt_field;
             let marker = if focused { ">" } else { " " };
             let style = if focused {
-                Style::default().fg(Color::Black).bg(CYAN).add_modifier(Modifier::BOLD)
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(CYAN)
+                    .add_modifier(Modifier::BOLD)
             } else {
                 Style::default()
             };
@@ -507,11 +549,19 @@ fn draw_metrics(frame: &mut Frame<'_>, b: &Backtest, area: Rect) {
             },
             "—".into(),
         ]),
-        Row::new(vec!["bars".to_string(), b.dates.len().to_string(), "—".into()]),
+        Row::new(vec![
+            "bars".to_string(),
+            b.dates.len().to_string(),
+            "—".into(),
+        ]),
     ];
     let table = Table::new(
         body,
-        [Constraint::Length(18), Constraint::Length(16), Constraint::Length(16)],
+        [
+            Constraint::Length(18),
+            Constraint::Length(16),
+            Constraint::Length(16),
+        ],
     )
     .header(header)
     .block(Block::bordered().title(format!(" Results — {} ", b.symbol)));
@@ -523,7 +573,12 @@ fn draw_equity(frame: &mut Frame<'_>, b: &Backtest, area: Rect) {
         frame.render_widget(placeholder("no equity curve"), area);
         return;
     }
-    let strat: Vec<(f64, f64)> = b.equity.iter().enumerate().map(|(i, v)| (i as f64, *v)).collect();
+    let strat: Vec<(f64, f64)> = b
+        .equity
+        .iter()
+        .enumerate()
+        .map(|(i, v)| (i as f64, *v))
+        .collect();
     let bh: Vec<(f64, f64)> = b
         .buy_hold_equity
         .iter()
@@ -560,9 +615,11 @@ fn draw_equity(frame: &mut Frame<'_>, b: &Backtest, area: Rect) {
             .data(&bh),
     ];
 
-    let x_labels = [b.dates.first().cloned().unwrap_or_default(),
+    let x_labels = [
+        b.dates.first().cloned().unwrap_or_default(),
         b.dates.get(b.dates.len() / 2).cloned().unwrap_or_default(),
-        b.dates.last().cloned().unwrap_or_default()];
+        b.dates.last().cloned().unwrap_or_default(),
+    ];
     let chart = Chart::new(datasets)
         .block(Block::bordered().title(" Equity (growth of 1) "))
         .x_axis(
@@ -571,11 +628,15 @@ fn draw_equity(frame: &mut Frame<'_>, b: &Backtest, area: Rect) {
                 .labels(x_labels.iter().map(|l| Line::from(l.clone()))),
         )
         .y_axis(
-            Axis::default()
-                .bounds(yb)
-                .labels([format!("{:.2}", yb[0]), format!("{:.2}", (yb[0] + yb[1]) / 2.0), format!("{:.2}", yb[1])]
-                    .iter()
-                    .map(|l| Line::from(l.clone()))),
+            Axis::default().bounds(yb).labels(
+                [
+                    format!("{:.2}", yb[0]),
+                    format!("{:.2}", (yb[0] + yb[1]) / 2.0),
+                    format!("{:.2}", yb[1]),
+                ]
+                .iter()
+                .map(|l| Line::from(l.clone())),
+            ),
         );
     frame.render_widget(chart, area);
 }
@@ -587,10 +648,20 @@ fn draw_market(frame: &mut Frame<'_>, app: &App, area: Rect) {
     let cols = ratatui::layout::Layout::horizontal([Constraint::Length(38), Constraint::Min(40)])
         .split(area);
 
-    let symbol = q.symbols.get(q.mk_symbol).cloned().unwrap_or_else(|| "—".into());
-    let values = [symbol,
+    let symbol = q
+        .symbols
+        .get(q.mk_symbol)
+        .cloned()
+        .unwrap_or_else(|| "—".into());
+    let values = [
+        symbol,
         format!("{} days", q.mk_days),
-        if q.mk_busy { "loading…".into() } else { "fetch ↵".into() }];
+        if q.mk_busy {
+            "loading…".into()
+        } else {
+            "fetch ↵".into()
+        },
+    ];
     let names = ["symbol", "window", "action"];
     let lines: Vec<Line> = names
         .iter()
@@ -599,12 +670,20 @@ fn draw_market(frame: &mut Frame<'_>, app: &App, area: Rect) {
         .map(|(i, (name, value))| {
             let focused = i == q.mk_field;
             let style = if focused {
-                Style::default().fg(Color::Black).bg(CYAN).add_modifier(Modifier::BOLD)
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(CYAN)
+                    .add_modifier(Modifier::BOLD)
             } else {
                 Style::default()
             };
             Line::from(Span::styled(
-                format!(" {} {:<8} {:>14} ", if focused { ">" } else { " " }, name, value),
+                format!(
+                    " {} {:<8} {:>14} ",
+                    if focused { ">" } else { " " },
+                    name,
+                    value
+                ),
                 style,
             ))
         })
@@ -631,8 +710,8 @@ fn draw_market(frame: &mut Frame<'_>, app: &App, area: Rect) {
 }
 
 fn draw_price_chart(frame: &mut Frame<'_>, p: &Prices, area: Rect) {
-    let cols = ratatui::layout::Layout::vertical([Constraint::Min(6), Constraint::Length(9)])
-        .split(area);
+    let cols =
+        ratatui::layout::Layout::vertical([Constraint::Min(6), Constraint::Length(9)]).split(area);
 
     if p.bars.len() < 2 {
         frame.render_widget(placeholder("not enough bars"), cols[0]);
@@ -645,7 +724,10 @@ fn draw_price_chart(frame: &mut Frame<'_>, p: &Prices, area: Rect) {
         .map(|(i, b)| (i as f64, b.c))
         .collect();
     let lo = closes.iter().map(|(_, v)| *v).fold(f64::INFINITY, f64::min);
-    let hi = closes.iter().map(|(_, v)| *v).fold(f64::NEG_INFINITY, f64::max);
+    let hi = closes
+        .iter()
+        .map(|(_, v)| *v)
+        .fold(f64::NEG_INFINITY, f64::max);
     let pad = ((hi - lo) * 0.05).max(0.01);
     let last = p.bars.last().unwrap();
 
@@ -659,19 +741,28 @@ fn draw_price_chart(frame: &mut Frame<'_>, p: &Prices, area: Rect) {
     let chart = Chart::new(datasets)
         .block(Block::bordered().title(format!(
             " {} close — last {:.2} ({}) ",
-            p.symbol, last.c, p.bars.first().unwrap().t
+            p.symbol,
+            last.c,
+            p.bars.first().unwrap().t
         )))
         .x_axis(
             Axis::default()
                 .bounds([0.0, (p.bars.len() - 1) as f64])
-                .labels([p.bars.first().unwrap().t.clone(), p.bars.last().unwrap().t.clone()]
+                .labels(
+                    [
+                        p.bars.first().unwrap().t.clone(),
+                        p.bars.last().unwrap().t.clone(),
+                    ]
                     .iter()
-                    .map(|l| Line::from(l.clone()))),
+                    .map(|l| Line::from(l.clone())),
+                ),
         )
         .y_axis(
-            Axis::default()
-                .bounds([lo - pad, hi + pad])
-                .labels([format!("{lo:.2}"), format!("{hi:.2}")].iter().map(|l| Line::from(l.clone()))),
+            Axis::default().bounds([lo - pad, hi + pad]).labels(
+                [format!("{lo:.2}"), format!("{hi:.2}")]
+                    .iter()
+                    .map(|l| Line::from(l.clone())),
+            ),
         );
     frame.render_widget(chart, cols[0]);
 
@@ -760,9 +851,21 @@ mod tests {
     fn sample_backtest() -> Backtest {
         Backtest {
             symbol: "AAPL".into(),
-            dates: vec!["2024-01-01".into(), "2024-01-02".into(), "2024-01-03".into()],
-            strategy: Stats { cagr: 0.11, sharpe: 1.2, max_drawdown: -0.18 },
-            buy_hold: Stats { cagr: 0.09, sharpe: 0.9, max_drawdown: -0.31 },
+            dates: vec![
+                "2024-01-01".into(),
+                "2024-01-02".into(),
+                "2024-01-03".into(),
+            ],
+            strategy: Stats {
+                cagr: 0.11,
+                sharpe: 1.2,
+                max_drawdown: -0.18,
+            },
+            buy_hold: Stats {
+                cagr: 0.09,
+                sharpe: 0.9,
+                max_drawdown: -0.31,
+            },
             trades: 42,
             exposure: 0.87,
             equity: vec![1.0, 1.01, 1.02],
@@ -803,7 +906,10 @@ mod tests {
         assert!(text.contains("in market days"), "positions row missing");
         assert!(text.contains("costs cost you"), "cost line missing: {text}");
         assert!(text.contains("points of CAGR"), "cost line missing: {text}");
-        assert!(text.contains("position (1 = in market)"), "position strip missing");
+        assert!(
+            text.contains("position (1 = in market)"),
+            "position strip missing"
+        );
         assert!(text.contains("Equity"), "equity chart missing");
     }
 

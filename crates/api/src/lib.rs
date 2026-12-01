@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, ORIGIN};
 use axum::http::{HeaderValue, Method, StatusCode};
@@ -20,11 +21,13 @@ use lq_clob::ClobState;
 use lq_core::bus::{EventBus, PublishResult};
 use lq_core::event::ControlEvent;
 use lq_core::models::{Inventory, MarketState, Order, Position};
-use lq_core::state::{EngineState, RiskStatus};
+use lq_core::state::{EngineState, LatencySnapshot, RiskStatus};
 use lq_orderbook::BookStore;
 use lq_sequencer::{ApplyOutput, EntryPayload, LogEntry, MarketId, StateMachine, Wal};
 use lq_types::{Price, Qty, Side, TimeInForce};
 use serde::{Deserialize, Serialize};
+use subtle::ConstantTimeEq;
+use tower_http::limit::RequestBodyLimitLayer;
 use uuid::Uuid;
 
 /// Everything a handler needs. Cheap to clone (Arcs + interior mutability).
@@ -91,7 +94,9 @@ impl ApiState {
 pub fn build_router(state: ApiState) -> Router {
     let router = Router::new()
         .route("/healthz", get(healthz))
+        .route("/health", get(healthz))
         .route("/api/v1/state", get(state_summary))
+        .route("/api/v1/stream", get(stream_ws))
         .route("/api/v1/positions", get(list_positions))
         .route("/api/v1/inventory", get(list_inventory))
         .route("/api/v1/orders", get(list_orders))
@@ -104,17 +109,82 @@ pub fn build_router(state: ApiState) -> Router {
         .route("/api/v1/control/reset", post(publish_reset))
         .route("/api/v1/control/kill", post(publish_kill))
         .fallback(spa)
-        .layer(axum::middleware::from_fn(cors));
+        // Reject oversized request bodies before they are buffered, so the
+        // public demo cannot be coerced into unbounded memory use.
+        .layer(RequestBodyLimitLayer::new(16 * 1024))
+        // Coarse global token bucket: caps request floods on the public demo.
+        .layer(axum::middleware::from_fn_with_state(
+            RateLimiter::new(1000.0, 300.0),
+            rate_limit,
+        ));
 
     let router = if state.token.is_some() {
-        router
-            .layer(axum::middleware::from_fn_with_state(state.clone(), auth))
-            .layer(axum::middleware::from_fn(cors))
+        router.layer(axum::middleware::from_fn_with_state(state.clone(), auth))
     } else {
-        router.layer(axum::middleware::from_fn(cors))
+        router
     };
 
-    router.with_state(state)
+    router
+        .layer(axum::middleware::from_fn(cors))
+        .with_state(state)
+}
+
+/// Coarse global token-bucket limiter. A single bucket (rather than per-IP
+/// state that an attacker could grow without bound) is enough to protect a
+/// single-process public demo from request floods.
+#[derive(Clone)]
+struct RateLimiter {
+    inner: Arc<Mutex<Bucket>>,
+    capacity: f64,
+    refill_per_sec: f64,
+}
+
+struct Bucket {
+    tokens: f64,
+    last: std::time::Instant,
+}
+
+impl RateLimiter {
+    fn new(capacity: f64, refill_per_sec: f64) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(Bucket {
+                tokens: capacity,
+                last: std::time::Instant::now(),
+            })),
+            capacity,
+            refill_per_sec,
+        }
+    }
+
+    fn try_acquire(&self) -> bool {
+        let mut bucket = self.inner.lock().unwrap();
+        let now = std::time::Instant::now();
+        let elapsed = now.duration_since(bucket.last).as_secs_f64();
+        bucket.last = now;
+        bucket.tokens = (bucket.tokens + elapsed * self.refill_per_sec).min(self.capacity);
+        if bucket.tokens >= 1.0 {
+            bucket.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+async fn rate_limit(
+    State(limiter): State<RateLimiter>,
+    request: axum::extract::Request,
+    next: Next,
+) -> Response {
+    if limiter.try_acquire() {
+        next.run(request).await
+    } else {
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(serde_json::json!({ "error": "rate limit exceeded" })),
+        )
+            .into_response()
+    }
 }
 
 /// Reject requests without a valid `Authorization: Bearer <token>` header when
@@ -155,15 +225,22 @@ async fn auth(
     }
 }
 
-/// Compare a presented bearer token against the expected secret without
-/// short-circuiting on the first differing byte (only the length check can
-/// leak, which is accepted for fixed-length tokens).
+/// Compare a presented bearer token against the expected secret in constant
+/// time. Both the byte-wise comparison and the length check are performed with
+/// [`subtle::ConstantTimeEq`], so the time taken does not reveal how many
+/// leading bytes matched.
 fn token_matches(expected: &str, presented: &str) -> bool {
     let (a, b) = (expected.as_bytes(), presented.as_bytes());
-    if a.len() != b.len() {
-        return false;
-    }
-    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    let len_eq = (a.len() as u64).ct_eq(&(b.len() as u64));
+    // Compare the overlapping prefix in constant time. `ct_eq` requires equal
+    // lengths, so feed it equal-length slices: a shorter buffer is zero-padded.
+    let n = a.len().max(b.len());
+    let mut x = vec![0u8; n];
+    let mut y = vec![0u8; n];
+    x[..a.len()].copy_from_slice(a);
+    y[..b.len()].copy_from_slice(b);
+    let bytes_eq = x.ct_eq(&y);
+    (len_eq & bytes_eq).into()
 }
 
 /// Permissive CORS for the web dashboard. The control plane is intentionally
@@ -290,10 +367,65 @@ pub struct StateSummary {
     pub risk: RiskStatus,
     pub strategy_running: bool,
     pub uptime_ms: u64,
+    /// Latest hot-path latency percentiles (nanoseconds).
+    pub latency: LatencySnapshot,
 }
 
 async fn healthz() -> &'static str {
     "ok"
+}
+
+/// `GET /api/v1/stream` — live top-of-book depth plus engine latency over a
+/// WebSocket at ~10 Hz. The dashboard buffers these frames and flushes them to
+/// React through `requestAnimationFrame`, so a fast feed cannot thrash the DOM.
+async fn stream_ws(ws: WebSocketUpgrade, State(api): State<ApiState>) -> Response {
+    ws.on_upgrade(move |socket| stream_loop(socket, api))
+}
+
+async fn stream_loop(mut socket: WebSocket, api: ApiState) {
+    let mut ticker = tokio::time::interval(std::time::Duration::from_millis(100));
+    loop {
+        ticker.tick().await;
+        let frame = stream_frame(&api).to_string();
+        if socket.send(Message::Text(frame.into())).await.is_err() {
+            break;
+        }
+    }
+}
+
+fn stream_frame(api: &ApiState) -> serde_json::Value {
+    let (bids, asks) = book_depth(api, 20);
+    serde_json::json!({
+        "bids": bids,
+        "asks": asks,
+        "latency": api.state.latency_snapshot(),
+        "ts": lq_types::TimestampMs::now().as_u64(),
+    })
+}
+
+fn book_depth(api: &ApiState, depth: usize) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
+    let Some(store) = api.books.as_deref() else {
+        return (Vec::new(), Vec::new());
+    };
+    let Some((venue, symbol)) = store.entries().into_iter().next() else {
+        return (Vec::new(), Vec::new());
+    };
+    let Some(book) = store.book(venue, &symbol) else {
+        return (Vec::new(), Vec::new());
+    };
+    let snap = book.snapshot(depth);
+    let map = |levels: Vec<lq_core::models::OrderBookLevel>| {
+        levels
+            .into_iter()
+            .map(|l| {
+                serde_json::json!({
+                    "price": l.price.to_string().parse::<f64>().unwrap_or(0.0),
+                    "size": l.qty.to_string().parse::<f64>().unwrap_or(0.0),
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    (map(snap.bids), map(snap.asks))
 }
 
 async fn state_summary(State(api): State<ApiState>) -> Json<StateSummary> {
@@ -328,6 +460,7 @@ async fn state_summary(State(api): State<ApiState>) -> Json<StateSummary> {
         uptime_ms: lq_types::TimestampMs::now()
             .as_u64()
             .saturating_sub(state.started_at.as_u64()),
+        latency: state.latency_snapshot(),
     })
 }
 
@@ -925,22 +1058,22 @@ pub struct KillBody {
     pub reason: String,
 }
 
-async fn publish_kill(
-    State(api): State<ApiState>,
-    Json(body): Json<KillBody>,
-) -> Result<ControlResponse, Response> {
+async fn publish_kill(State(api): State<ApiState>, Json(body): Json<KillBody>) -> Response {
     if body.reason.trim().is_empty() {
-        return Err((
+        return (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(serde_json::json!({ "error": "reason required" })),
         )
-            .into_response());
+            .into_response();
     }
-    Ok(publish_control(
+    publish_control(
         &api.bus,
-        ControlEvent::KillSwitch { reason: body.reason },
+        ControlEvent::KillSwitch {
+            reason: body.reason,
+        },
     )
-    .await)
+    .await
+    .into_response()
 }
 
 async fn publish_control(bus: &EventBus, event: ControlEvent) -> ControlResponse {
@@ -1074,7 +1207,11 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            assert_eq!(res.status(), HttpStatus::UNPROCESSABLE_ENTITY, "body={body}");
+            assert_eq!(
+                res.status(),
+                HttpStatus::UNPROCESSABLE_ENTITY,
+                "body={body}"
+            );
         }
         // Nothing must have been published for the rejected attempts.
         assert!(sub.try_recv().is_err());

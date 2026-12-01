@@ -17,6 +17,10 @@ harness = false
 name = "comparison"
 harness = false
 
+[[bench]]
+name = "hot_path"
+harness = false
+
 [dependencies]
 lq-types = { path = "../types" }
 lq-core = { path = "../core" }
@@ -26,3 +30,5 @@ rust_decimal_macros = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 dashmap = { workspace = true }
+[lints]
+workspace = true

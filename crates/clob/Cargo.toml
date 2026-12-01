@@ -23,3 +23,6 @@ tempfile = "3"
 [[bench]]
 name = "clob_match"
 harness = false
+
+[lints]
+workspace = true

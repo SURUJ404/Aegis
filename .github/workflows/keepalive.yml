@@ -1,0 +1,38 @@
+name: Aegis Free-Tier Keep-Alive & Uptime Audit
+
+on:
+  schedule:
+    # Runs every 14 minutes between 03:00 UTC (08:30 IST) and 18:00 UTC (23:30 IST), Monday–Saturday.
+    # Covers peak recruiter/hiring hours in India, Europe, and US East while conserving free-tier hours overnight.
+    - cron: "*/14 3-18 * * 1-6"
+  workflow_dispatch: # Allows manual one-click health check from the GitHub Actions tab
+
+jobs:
+  ping-health:
+    name: Ping Render /health & Record Latency
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Wake / Ping Production Instance
+        env:
+          RENDER_APP_URL: ${{ secrets.RENDER_APP_URL }}
+        run: |
+          if [ -z "$RENDER_APP_URL" ]; then
+            echo "ERROR: RENDER_APP_URL secret is not configured."
+            exit 1
+          fi
+
+          # Allow up to 60s on the first morning ping if the container is cold-starting
+          RESPONSE=$(curl -s -o /dev/null -w "%{http_code} %{time_total}" --max-time 60 "$RENDER_APP_URL/health" || echo "000 60.0")
+          HTTP_CODE=$(echo "$RESPONSE" | awk '{print $1}')
+          LATENCY_SEC=$(echo "$RESPONSE" | awk '{print $2}')
+
+          echo "Endpoint: $RENDER_APP_URL/health"
+          echo "HTTP Status: $HTTP_CODE | Response Time: ${LATENCY_SEC}s"
+
+          if [ "$HTTP_CODE" != "200" ]; then
+            echo "❌ Health check failed with HTTP $HTTP_CODE"
+            exit 1
+          fi
+
+          echo "✅ Instance warm and healthy (${LATENCY_SEC}s)"

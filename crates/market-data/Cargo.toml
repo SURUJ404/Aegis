@@ -8,10 +8,8 @@ license.workspace = true
 [dependencies]
 lq-types = { path = "../types" }
 lq-core = { path = "../core" }
-lq-exchange = { path = "../exchange" }
 tokio = { workspace = true }
 tokio-tungstenite = { workspace = true }
-tokio-stream = { workspace = true }
 futures-util = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -29,3 +27,5 @@ criterion = { workspace = true }
 [[bench]]
 name = "decode"
 harness = false
+[lints]
+workspace = true

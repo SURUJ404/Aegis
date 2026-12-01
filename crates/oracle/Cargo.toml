@@ -22,3 +22,6 @@ rust_decimal_macros = { workspace = true }
 [[bench]]
 name = "oracle"
 harness = false
+
+[lints]
+workspace = true

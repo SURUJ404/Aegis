@@ -135,7 +135,11 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(engine_client: EngineClient, quant_client: QuantClient, tx: UnboundedSender<Msg>) -> Self {
+    pub fn new(
+        engine_client: EngineClient,
+        quant_client: QuantClient,
+        tx: UnboundedSender<Msg>,
+    ) -> Self {
         Self {
             quit: false,
             tab: Tab::Engine,
@@ -261,7 +265,8 @@ impl App {
         let strategy = STRATEGIES[self.quant.screen_strategy];
         let (a, b) = (self.quant.screen_a, self.quant.screen_b);
         if ma_invalid(strategy, a, b) {
-            self.status = "rejected: for ma, fast days (a) must be shorter than slow days (b)".into();
+            self.status =
+                "rejected: for ma, fast days (a) must be shorter than slow days (b)".into();
             return;
         }
         let client = self.quant_client.clone();
@@ -289,7 +294,8 @@ impl App {
         }
         let strategy = STRATEGIES[self.quant.bt_strategy];
         if ma_invalid(strategy, self.quant.bt_a, self.quant.bt_b) {
-            self.quant.bt_error = Some("for ma, fast days (a) must be shorter than slow days (b)".into());
+            self.quant.bt_error =
+                Some("for ma, fast days (a) must be shorter than slow days (b)".into());
             self.status = "rejected: a must be shorter than b for ma".into();
             return;
         }
@@ -403,11 +409,25 @@ impl App {
                 self.status = "kill reason: type and press Enter (Esc cancels)".into();
             }
             KeyCode::Up => {
-                let len = self.engine.state.as_ref().map(|s| s.orders.len()).unwrap_or(0);
-                self.engine.order_sel = self.engine.order_sel.saturating_sub(1).min(len.saturating_sub(1));
+                let len = self
+                    .engine
+                    .state
+                    .as_ref()
+                    .map(|s| s.orders.len())
+                    .unwrap_or(0);
+                self.engine.order_sel = self
+                    .engine
+                    .order_sel
+                    .saturating_sub(1)
+                    .min(len.saturating_sub(1));
             }
             KeyCode::Down => {
-                let len = self.engine.state.as_ref().map(|s| s.orders.len()).unwrap_or(0);
+                let len = self
+                    .engine
+                    .state
+                    .as_ref()
+                    .map(|s| s.orders.len())
+                    .unwrap_or(0);
                 if len > 0 {
                     self.engine.order_sel = (self.engine.order_sel + 1).min(len - 1);
                 }
@@ -419,7 +439,8 @@ impl App {
     fn screener_key(&mut self, key: KeyEvent) {
         match key.code {
             KeyCode::Left => {
-                self.quant.screen_strategy = (self.quant.screen_strategy + STRATEGIES.len() - 1) % STRATEGIES.len();
+                self.quant.screen_strategy =
+                    (self.quant.screen_strategy + STRATEGIES.len() - 1) % STRATEGIES.len();
             }
             KeyCode::Right => {
                 self.quant.screen_strategy = (self.quant.screen_strategy + 1) % STRATEGIES.len();
@@ -441,7 +462,8 @@ impl App {
             }
             KeyCode::Down => {
                 if !self.quant.screen.is_empty() {
-                    self.quant.screen_sel = (self.quant.screen_sel + 1).min(self.quant.screen.len() - 1);
+                    self.quant.screen_sel =
+                        (self.quant.screen_sel + 1).min(self.quant.screen.len() - 1);
                 }
             }
             KeyCode::Enter | KeyCode::Char('R') => self.request_screen(),
@@ -476,7 +498,9 @@ impl App {
                     2 => self.quant.bt_a = step(self.quant.bt_a, right, 1, 2, 250),
                     3 => self.quant.bt_b = step(self.quant.bt_b, right, 1, 2, 250),
                     4 => {
-                        self.quant.bt_cost_bps = (self.quant.bt_cost_bps + if right { 5.0 } else { -5.0 }).clamp(0.0, 200.0)
+                        self.quant.bt_cost_bps = (self.quant.bt_cost_bps
+                            + if right { 5.0 } else { -5.0 })
+                        .clamp(0.0, 200.0)
                     }
                     _ => self.request_backtest(),
                 }
@@ -487,8 +511,9 @@ impl App {
                     2 => self.quant.bt_a = step(self.quant.bt_a, !up, 10, 2, 250),
                     3 => self.quant.bt_b = step(self.quant.bt_b, !up, 10, 2, 250),
                     4 => {
-                        self.quant.bt_cost_bps =
-                            (self.quant.bt_cost_bps + if up { -10.0 } else { 10.0 }).clamp(0.0, 200.0)
+                        self.quant.bt_cost_bps = (self.quant.bt_cost_bps
+                            + if up { -10.0 } else { 10.0 })
+                        .clamp(0.0, 200.0)
                     }
                     _ => {}
                 }
