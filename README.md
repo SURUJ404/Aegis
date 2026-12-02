@@ -1,10 +1,10 @@
-# Aegis
+# Orbit Flare
 
-A multi-venue crypto liquidity engine written in Rust. Aegis is a local order book, market data pipeline, strategy engine, risk gate, and execution layer designed for deterministic backtesting and paper trading. A gated Jupiter SOL/USDC live execution path is available but remains disabled by default and has not been validated with a mainnet transaction.
+A multi-venue crypto liquidity engine written in Rust. Orbit Flare is a local order book, market data pipeline, strategy engine, risk gate, and execution layer designed for deterministic backtesting and paper trading. A gated Jupiter SOL/USDC live execution path is available but remains disabled by default and has not been validated with a mainnet transaction.
 
 <p align="center">
   <a href="https://youtu.be/d5GNK2ZURvE">
-    <img src="https://img.youtube.com/vi/d5GNK2ZURvE/maxresdefault.jpg" alt="Aegis Demo" width="900">
+    <img src="https://img.youtube.com/vi/d5GNK2ZURvE/maxresdefault.jpg" alt="Orbit Flare Demo" width="900">
   </a>
 </p>
 
@@ -17,11 +17,11 @@ Market making across centralized and decentralized venues requires:
 - Inserting a risk gate between strategy decisions and order placement
 - Running the full pipeline deterministically so backtests are reproducible
 
-Aegis addresses this with a pipeline architecture where each stage is a separate crate, all inter-component communication flows through typed bounded event buses, and the backtest runner replays identical inputs to byte-identical outputs.
+Orbit Flare addresses this with a pipeline architecture where each stage is a separate crate, all inter-component communication flows through typed bounded event buses, and the backtest runner replays identical inputs to byte-identical outputs.
 
 ## Shipping phase: Beta
 
-Aegis is shipping as a beta for evaluation through paper trading and
+Orbit Flare is shipping as a beta for evaluation through paper trading and
 backtesting. The limited Jupiter live path is opt-in and not mainnet-verified.
 
 Features marked **[IMPLEMENTED]** are working and tested. Features marked **[PLANNED]** are designed but not yet built.
@@ -199,7 +199,7 @@ Three crates under `crates/solana/`:
 
 **`lq-solana-data`** provides `SolanaDataAdapter` which:
 - Receives raw `MarketDataEvent`s (PoolState, Swap, LiquidityChange, Heartbeat)
-- Normalizes them through `SolanaNormalizer` into Aegis `MarketEvent`s
+- Normalizes them through `SolanaNormalizer` into Orbit Flare `MarketEvent`s
 - Tracks slot lag per market for staleness detection
 - Manages connection state with exponential-backoff reconnect
 - Publishes to the shared `EventBus` market topic
@@ -215,7 +215,9 @@ The separate **Solana Mempool** screen is a monitor-only Yellowstone Geyser
 transaction subscription. It displays processed signatures, slots, fees,
 program IDs, and transaction outcomes; it has no paper-order or on-chain trading
 controls. Configure `AEGIS_SOLANA_GEYSER_ENDPOINT` and the optional provider
-token `AEGIS_SOLANA_GEYSER_TOKEN` to enable it.
+token `AEGIS_SOLANA_GEYSER_TOKEN` to enable it. `SOLANA_GEYSER_URL`,
+`SOLANA_GEYSER_X_TOKEN`, `GEYSER_ENDPOINT`, and `GEYSER_X_TOKEN` are accepted
+as aliases.
 `AEGIS_SOLANA_GEYSER_PROGRAM_FILTERS`
 can limit the subscription to comma-separated program IDs if the provider limits
 broad transaction streams. The Yellowstone transport is enabled on Unix
@@ -417,8 +419,8 @@ Every config field can be overridden by environment variable. Notable:
 | `AEGIS_SOLANA_MAX_SLIPPAGE_BPS` | Maximum slippage in basis points (1-100) |
 | `AEGIS_SOLANA_REBALANCE_INTERVAL_SECS` | Rebalance polling interval (at least 30 seconds; default 60) |
 | `SOLANA_RPC_URL` | TLS mainnet RPC endpoint |
-| `AEGIS_SOLANA_GEYSER_ENDPOINT` | Yellowstone Geyser gRPC endpoint (optional feed) |
-| `AEGIS_SOLANA_GEYSER_TOKEN` | Optional Yellowstone provider token |
+| `AEGIS_SOLANA_GEYSER_ENDPOINT` | Yellowstone Geyser gRPC endpoint (optional feed; aliases: `SOLANA_GEYSER_URL`, `GEYSER_ENDPOINT`) |
+| `AEGIS_SOLANA_GEYSER_TOKEN` | Optional Yellowstone provider token (aliases: `SOLANA_GEYSER_X_TOKEN`, `GEYSER_X_TOKEN`) |
 | `AEGIS_SOLANA_GEYSER_PROGRAM_FILTERS` | Optional comma-separated base58 program IDs |
 
 Render's `render.yaml` provisions the web service, Postgres, and Key Value

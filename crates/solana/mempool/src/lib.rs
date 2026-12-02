@@ -80,11 +80,17 @@ impl SolanaGeyserConfig {
     pub fn from_env() -> anyhow::Result<Option<Self>> {
         let endpoint = preferred_env(
             nonempty_env("AEGIS_SOLANA_GEYSER_ENDPOINT"),
-            nonempty_env("GEYSER_ENDPOINT"),
+            preferred_env(
+                nonempty_env("SOLANA_GEYSER_URL"),
+                nonempty_env("GEYSER_ENDPOINT"),
+            ),
         );
         let token = preferred_env(
             nonempty_env("AEGIS_SOLANA_GEYSER_TOKEN"),
-            nonempty_env("GEYSER_X_TOKEN"),
+            preferred_env(
+                nonempty_env("SOLANA_GEYSER_X_TOKEN"),
+                nonempty_env("GEYSER_X_TOKEN"),
+            ),
         );
         let filters = nonempty_env("AEGIS_SOLANA_GEYSER_PROGRAM_FILTERS");
         Self::from_values(endpoint, token, filters.as_deref())
@@ -354,12 +360,30 @@ mod tests {
     #[test]
     fn canonical_geyser_environment_values_take_precedence_over_aliases() {
         assert_eq!(
-            preferred_env(Some("canonical".to_owned()), Some("alias".to_owned())).as_deref(),
+            preferred_env(
+                Some("canonical".to_owned()),
+                preferred_env(
+                    Some("new-alias".to_owned()),
+                    Some("existing-alias".to_owned())
+                )
+            )
+            .as_deref(),
             Some("canonical")
         );
         assert_eq!(
-            preferred_env(None, Some("alias".to_owned())).as_deref(),
-            Some("alias")
+            preferred_env(
+                None,
+                preferred_env(
+                    Some("new-alias".to_owned()),
+                    Some("existing-alias".to_owned())
+                )
+            )
+            .as_deref(),
+            Some("new-alias")
+        );
+        assert_eq!(
+            preferred_env(None, preferred_env(None, Some("existing-alias".to_owned()))).as_deref(),
+            Some("existing-alias")
         );
     }
 }

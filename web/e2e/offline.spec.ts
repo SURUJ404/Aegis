@@ -19,7 +19,7 @@ test("recovers the dashboard when the api comes back", async ({ page }) => {
 
   down = false;
   await expect(banner(page)).toHaveCount(0, { timeout: 10_000 });
-  await expect(page.getByRole("heading", { name: "Aegis" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Orbit Flare" })).toBeVisible();
 });
 
 test("control failures show as messages instead of crashing", async ({ page }) => {

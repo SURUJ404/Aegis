@@ -99,8 +99,8 @@ export default function SolanaMempool({ onBack, onUnauthorized, demo = false }: 
     <div className="app engine-app solana-terminal mempool-terminal">
       <header className="engine-header">
         <div className="engine-brand">
-          <div className="brand-mark">A</div>
-          <div><h1>Aegis</h1><span>SOLANA MEMPOOL</span></div>
+          <div className="brand-mark">O</div>
+          <div><h1>Orbit Flare</h1><span>SOLANA MEMPOOL</span></div>
         </div>
         <div className="solana-heading">
           <span className="solana-symbol">SOLANA</span>

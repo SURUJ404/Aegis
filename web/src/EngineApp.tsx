@@ -262,7 +262,7 @@ export default function EngineApp() {
           setUnlock(false);
           setErr(null);
         }}>
-          <h2>Unlock Aegis</h2>
+          <h2>Unlock Orbit Flare</h2>
           <p>Enter the API token to access engine state and controls.</p>
           <label>API token<input autoComplete="current-password" type="password" value={tokenDraft} onChange={(event) => setTokenDraft(event.target.value)} required /></label>
           <button className="btn primary" type="submit">Unlock</button>
@@ -335,8 +335,8 @@ export default function EngineApp() {
     <div className="app engine-app">
       <header className="engine-header">
         <div className="engine-brand">
-          <div className="brand-mark">A</div>
-          <div><h1>Aegis</h1><span>MARKET OPERATIONS</span></div>
+          <div className="brand-mark">O</div>
+          <div><h1>Orbit Flare</h1><span>MARKET OPERATIONS</span></div>
         </div>
         <div className="engine-instrument">
           <div className="market-switch" role="group" aria-label="Select market">

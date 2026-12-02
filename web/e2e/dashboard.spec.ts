@@ -32,7 +32,7 @@ test("idle dashboard renders header, meters, ladder and log panels", async ({ pa
   );
   await page.goto("/engine");
 
-  await expect(page.getByRole("heading", { name: "Aegis" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Orbit Flare" })).toBeVisible();
   await expect(page.locator(".mkt")).toHaveText("BTC-USDT");
   await expect(page.locator(".mid")).toHaveText("64,000.5");
   await expect(page.getByText("Stopped", { exact: true })).toBeVisible();
