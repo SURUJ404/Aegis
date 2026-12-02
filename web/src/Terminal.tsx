@@ -270,7 +270,7 @@ export default function Terminal() {
   return (
     <div className="app terminal">
       <header className="term-header">
-        <h1>Orbit Flare</h1>
+        <h1>Aegis</h1>
         <span className="tag">Trading Terminal</span>
         <span className="pill" data-testid="health">
           {health ? `API ok · ${health.data_source}` : "API unreachable"}

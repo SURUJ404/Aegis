@@ -22,7 +22,7 @@ test.describe("trading terminal", () => {
     const symbols = await apiJson<string[]>(request, "/symbols");
 
     await page.goto("/");
-    await expect(page.getByRole("heading", { name: "Orbit Flare" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Aegis" })).toBeVisible();
     await expect(page.locator(".tag")).toHaveText("Trading Terminal");
     await expect(page.locator('[data-testid="health"]')).toHaveText(
       `API ok · ${health.data_source}`,
@@ -197,7 +197,7 @@ test.describe("trading terminal", () => {
     await expect(page.locator("header .pill.num")).toHaveText("NVDA");
 
     // `/` focuses the ticker box from anywhere that is not a form field.
-    await page.getByRole("heading", { name: "Orbit Flare" }).click();
+    await page.getByRole("heading", { name: "Aegis" }).click();
     await page.keyboard.press("/");
     await expect(page.getByTestId("ticker")).toBeFocused();
     await expect(page.getByTestId("ticker")).toHaveValue("NVDA");
