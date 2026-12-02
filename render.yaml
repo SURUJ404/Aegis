@@ -56,7 +56,7 @@ services:
       - key: AEGIS_SOLANA_JUPITER_API_KEY
         sync: false
       - key: AEGIS_SOLANA_GEYSER_ENDPOINT
-        sync: false
+        value: https://orbitflare.com:10000
       - key: AEGIS_SOLANA_GEYSER_TOKEN
         sync: false
       - key: AEGIS_SOLANA_GEYSER_PROGRAM_FILTERS
