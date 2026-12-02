@@ -6,7 +6,9 @@ use std::time::Duration;
 #[cfg(unix)]
 use futures_util::StreamExt;
 #[cfg(unix)]
-use yellowstone_grpc_client::GeyserGrpcClient;
+use tonic::transport::ClientTlsConfig;
+#[cfg(unix)]
+use yellowstone_grpc_client::{GeyserGrpcBuilder, GeyserGrpcClient};
 #[cfg(unix)]
 use yellowstone_grpc_proto::prelude::{
     subscribe_update::UpdateOneof, SubscribeRequest, SubscribeRequestFilterSlots,
@@ -67,14 +69,10 @@ async fn connect_and_stream(
     config: &SolanaGeyserConfig,
     mempool: &SolanaMempool,
 ) -> anyhow::Result<()> {
-    let mut client = tokio::time::timeout(
-        Duration::from_secs(10),
-        GeyserGrpcClient::build_from_shared(config.endpoint.clone())?
-            .x_token(config.token.clone())?
-            .connect(),
-    )
-    .await
-    .map_err(|_| anyhow::anyhow!("Geyser connection timed out"))??;
+    let builder = geyser_client_builder(config)?;
+    let mut client = tokio::time::timeout(Duration::from_secs(10), builder.connect())
+        .await
+        .map_err(|_| anyhow::anyhow!("Geyser connection timed out"))??;
     let request = SubscribeRequest {
         transactions: HashMap::from([(
             "non_vote_transactions".to_owned(),
@@ -157,6 +155,17 @@ async fn connect_and_stream(
     Ok(())
 }
 
+#[cfg(unix)]
+fn geyser_client_builder(config: &SolanaGeyserConfig) -> anyhow::Result<GeyserGrpcBuilder> {
+    let builder = GeyserGrpcClient::build_from_shared(config.endpoint.clone())?
+        .x_token(config.token.clone())?;
+    if config.endpoint.starts_with("https://") {
+        Ok(builder.tls_config(ClientTlsConfig::new().with_enabled_roots())?)
+    } else {
+        Ok(builder)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,5 +188,16 @@ mod tests {
         assert!(message.contains("Geyser connection failed"));
         assert!(!message.contains(&config.endpoint));
         assert!(!message.contains(config.token.as_deref().unwrap()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn https_endpoint_builder_enables_tls() {
+        let config = SolanaGeyserConfig {
+            endpoint: "https://geyser.example".to_owned(),
+            token: None,
+            program_filters: Vec::new(),
+        };
+        assert!(geyser_client_builder(&config).is_ok());
     }
 }

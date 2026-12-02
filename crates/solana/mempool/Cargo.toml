@@ -17,6 +17,7 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 yellowstone-grpc-client = "17.0.0"
 yellowstone-grpc-proto = "14.0.1"
+tonic = { version = "0.14.0", features = ["tls-native-roots"] }
 
 [lints]
 workspace = true

@@ -2784,6 +2784,7 @@ dependencies = [
  "parking_lot",
  "serde",
  "tokio",
+ "tonic 0.14.9",
  "tracing",
  "yellowstone-grpc-client",
  "yellowstone-grpc-proto",
