@@ -259,9 +259,8 @@ kbd{border:1px solid var(--line);border-radius:3px;padding:0 4px;font-family:var
 .solana-terminal{gap:14px}
 .solana-heading{display:flex;align-items:center;gap:10px}
 .solana-symbol{font-size:16px;font-weight:700;letter-spacing:.04em}
-.solana-source,.solana-warning,.solana-empty{color:var(--mute);font-size:12px}
-.solana-source,.solana-message{padding:10px 14px;border:1px solid var(--line);border-radius:8px;background:var(--panel)}
-.solana-auth-status{display:block;margin-top:5px;color:var(--mute);font-size:10px}
+.solana-warning,.solana-empty{color:var(--mute);font-size:12px}
+.solana-message{padding:10px 14px;border:1px solid var(--line);border-radius:8px;background:var(--panel)}
 .solana-message{border-color:rgba(241,116,110,.4);color:var(--ask);overflow-wrap:anywhere}
 .solana-message.success{border-color:rgba(72,198,169,.4);color:var(--bid)}
 .solana-grid{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(320px,.8fr);gap:14px;align-items:start}

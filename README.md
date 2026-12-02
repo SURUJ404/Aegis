@@ -214,10 +214,9 @@ Three crates under `crates/solana/`:
 The separate **Solana Mempool** screen is a monitor-only Yellowstone Geyser
 transaction subscription. It displays processed signatures, slots, fees,
 program IDs, and transaction outcomes; it has no paper-order or on-chain trading
-controls. Solana does not expose a public global mempool, and this processed
-transaction stream is not guaranteed to show pending or pre-execution activity.
-Configure `AEGIS_SOLANA_GEYSER_ENDPOINT` and the optional provider token
-`AEGIS_SOLANA_GEYSER_TOKEN` to enable it. `AEGIS_SOLANA_GEYSER_PROGRAM_FILTERS`
+controls. Configure `AEGIS_SOLANA_GEYSER_ENDPOINT` and the optional provider
+token `AEGIS_SOLANA_GEYSER_TOKEN` to enable it.
+`AEGIS_SOLANA_GEYSER_PROGRAM_FILTERS`
 can limit the subscription to comma-separated program IDs if the provider limits
 broad transaction streams. The Yellowstone transport is enabled on Unix
 deployment targets; Windows builds keep the feed offline.

@@ -113,14 +113,6 @@ export default function SolanaMempool({ onBack, onUnauthorized, demo = false }: 
         <button className="btn solana-back" onClick={onBack}>Back to engine</button>
       </header>
 
-      <div className="solana-source">
-        {demo
-          ? "Simulated transaction samples for the dashboard demo. These are not real signatures or a live validator feed."
-          : "Yellowstone Geyser processed transaction stream. Solana does not expose a public global mempool; these transactions are observed at the provider’s processed stage, not guaranteed pending or pre-execution."}
-        {!demo && snapshot?.configured && <span className="solana-auth-status">
-          Provider token: {snapshot.token_configured ? "configured (value hidden)" : "not set; required only if your provider requires authentication"}
-        </span>}
-      </div>
       {error && <div className="solana-message" role="status">{error}</div>}
       {snapshot?.last_error && <div className="solana-message" role="status">{snapshot.last_error}</div>}
 
