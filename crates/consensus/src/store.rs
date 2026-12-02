@@ -128,6 +128,8 @@ pub struct Store {
     dir: PathBuf,
     log: Arc<Mutex<LogInner>>,
     sm: Arc<Mutex<SmInner>>,
+    log_persist: Arc<Mutex<()>>,
+    sm_persist: Arc<Mutex<()>>,
 }
 
 impl Store {
@@ -152,6 +154,8 @@ impl Store {
             dir,
             log: Arc::new(Mutex::new(log)),
             sm: Arc::new(Mutex::new(sm)),
+            log_persist: Arc::new(Mutex::new(())),
+            sm_persist: Arc::new(Mutex::new(())),
         })
     }
 
@@ -178,6 +182,7 @@ impl Store {
 
     #[allow(clippy::result_large_err)]
     pub fn save_log(&self) -> Result<(), StorageError<NodeId>> {
+        let _persist = self.log_persist.lock().expect("log persist mutex");
         let wire = self.log.lock().expect("log mutex").wire();
         persist_json(&self.dir.join("raft-log.json"), &wire)
             .map_err(|e| StorageIOError::write_logs(any(e)).into())
@@ -185,6 +190,7 @@ impl Store {
 
     #[allow(clippy::result_large_err)]
     fn save_sm(&self) -> Result<(), StorageError<NodeId>> {
+        let _persist = self.sm_persist.lock().expect("state-machine persist mutex");
         let wire = self
             .sm
             .lock()
