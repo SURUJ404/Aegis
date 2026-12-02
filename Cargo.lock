@@ -2782,6 +2782,7 @@ dependencies = [
  "bs58",
  "futures-util",
  "parking_lot",
+ "rustls",
  "serde",
  "tokio",
  "tonic 0.14.9",

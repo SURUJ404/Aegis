@@ -160,9 +160,25 @@ fn geyser_client_builder(config: &SolanaGeyserConfig) -> anyhow::Result<GeyserGr
     let builder = GeyserGrpcClient::build_from_shared(config.endpoint.clone())?
         .x_token(config.token.clone())?;
     if config.endpoint.starts_with("https://") {
-        Ok(builder.tls_config(ClientTlsConfig::new().with_enabled_roots())?)
+        ensure_rustls_crypto_provider()?;
+        Ok(builder.tls_config(ClientTlsConfig::new().with_native_roots())?)
     } else {
         Ok(builder)
+    }
+}
+
+#[cfg(unix)]
+fn ensure_rustls_crypto_provider() -> anyhow::Result<()> {
+    if rustls::crypto::CryptoProvider::get_default().is_some() {
+        return Ok(());
+    }
+
+    match rustls::crypto::ring::default_provider().install_default() {
+        Ok(()) => Ok(()),
+        Err(_) if rustls::crypto::CryptoProvider::get_default().is_some() => Ok(()),
+        Err(_) => Err(anyhow::anyhow!(
+            "failed to install the Rustls ring crypto provider"
+        )),
     }
 }
 
