@@ -89,7 +89,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: ./docker/Dockerfile
+          file: ./Dockerfile
           load: true
           tags: aegis-ci:verify
           cache-from: type=gha
@@ -99,7 +99,7 @@ jobs:
         run: |
           docker run -d --name aegis-smoke -p 8080:8080 -e PORT=8080 -e LQ_DEMO_MODE=true aegis-ci:verify
           for i in $(seq 1 15); do
-            if curl --fail --silent http://localhost:8080/health > /dev/null; then
+            if curl --fail --silent http://localhost:8080/api/v1/health > /dev/null; then
               echo "Container passed local /health check!"
               docker rm -f aegis-smoke
               exit 0
@@ -121,7 +121,7 @@ jobs:
     if: (github.ref == 'refs/heads/main' && github.event_name == 'push') || github.event_name == 'workflow_dispatch'
     environment:
       name: production
-      url: ${{ secrets.RENDER_APP_URL }}
+      url: https://aegis-qu40.onrender.com
     steps:
       - name: Trigger Render Deploy Hook
         id: trigger
@@ -151,9 +151,9 @@ jobs:
           SLEEP_SEC=10
 
           for i in $(seq 1 $MAX_RETRIES); do
-            HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" "$RENDER_APP_URL/health" || echo "000")
+            HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" "$RENDER_APP_URL/api/v1/health" || echo "000")
             if [ "$HTTP_CODE" = "200" ]; then
-              echo "✅ Live production /health responded 200 OK on attempt $i."
+              echo "✅ Live production /api/v1/health responded 200 OK on attempt $i."
               # Verify the compiled React frontend is also served at /
               UI_CODE=$(curl -s -o /dev/null -w "%{http_code}" "$RENDER_APP_URL/" || echo "000")
               echo "✅ Live Web Terminal root / responded HTTP $UI_CODE."
@@ -161,7 +161,7 @@ jobs:
               # Write deployment summary to GitHub Actions Step Summary
               echo "### 🚀 Aegis Production Deployment Verified" >> $GITHUB_STEP_SUMMARY
               echo "- **Live URL:** $RENDER_APP_URL" >> $GITHUB_STEP_SUMMARY
-              echo "- **Health Status:** \`200 OK\`" >> $GITHUB_STEP_SUMMARY
+              echo "- **Health Status:** \`/api/v1/health: 200 OK\`" >> $GITHUB_STEP_SUMMARY
               echo "- **Frontend Status:** \`$UI_CODE\`" >> $GITHUB_STEP_SUMMARY
               exit 0
             fi
