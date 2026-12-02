@@ -61,6 +61,12 @@ impl VenueMeta {
                 ws_private: "wss://stream.bybit.com/v5/private",
                 rest_base: "https://api.bybit.com",
             },
+            Exchange::Jupiter => VenueMeta {
+                venue,
+                ws_market_data: "",
+                ws_private: "",
+                rest_base: "https://api.jup.ag/swap/v2",
+            },
             Exchange::RaydiumClmm => VenueMeta {
                 venue,
                 ws_market_data: "wss://api.mainnet-beta.solana.com",

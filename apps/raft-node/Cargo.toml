@@ -1,0 +1,25 @@
+[package]
+name = "raft-node"
+description = "Paper-only multi-node Raft node for the Aegis money state machine."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lq-consensus = { path = "../../crates/consensus" }
+anyhow = { workspace = true }
+axum = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+reqwest = { workspace = true }
+serde_json = { workspace = true }
+tempfile = "3"
+lq-sequencer = { path = "../../crates/sequencer" }
+lq-types = { path = "../../crates/types" }
+rust_decimal = { workspace = true }
+
+[lints]
+workspace = true

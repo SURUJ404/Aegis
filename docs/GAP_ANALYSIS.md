@@ -208,23 +208,23 @@ Legend: **P** = present (partial), **A** = absent, **R** = present but wrong sha
 | 27 | Staleness checks → halt | exchange params | **Done (log-driven):** `oracle_gate` = `oracle_halted` (latched deviation) / `oracle_stale` (`ts_ms − published_ts_ms > max_staleness_ms`); gates place/replace/liquidate/settle-funding; no wall clock in the SM | **P** | Stage 4 ✅ |
 | 28 | Oracle results as log entries | vote/price txs | **Done:** `EntryPayload::OraclePrice(OraclePriceCmd { price, observation_ts_ms, sources, override_band })` validated in-state → `ApplyOutput::OraclePublished`; rejections are `Ok` + `Rejected` outputs | **R** | Stage 4 ✅ |
 | **Gateway / auth** | | | | | |
-| 29 | Ed25519-signed orders | Cosmos secp256k1 / eth | Bearer token on **control API only**; orders unsigned | **A** | Stage 5 |
-| 30 | Order schema validation + rate limits at edge | CheckTx | Risk rate limit **after** strategy, in-process | **P** | Stage 5 |
-| 31 | WS order gateway | indexer/gRPC + REST | Control REST only; no order ingress WS | **A** | Stage 5 |
-| 32 | Client auth ≠ operator auth | separate concerns | Single optional `API_TOKEN` | **R** | Stage 5 |
+| 29 | Ed25519-signed orders | Cosmos secp256k1 / eth | **Done (Stage 5):** `lq-gateway` verifies client Ed25519 signatures over a canonical `aegis.order.v1` payload before admission; control routes use a separate operator bearer | **P** | Stage 5 |
+| 30 | Order schema validation + rate limits at edge | CheckTx | **Done (Stage 5):** explicit schema checks, fixed-window per-client rate limit, timestamp skew window and strictly increasing nonce before the sequencer | **P** | Stage 5 |
+| 31 | WS order gateway | indexer/gRPC + REST | **Done (Stage 5):** REST `/v1/commands|orders|cancel|replace` plus WS `/v1/ws`; all commands re-verify the signed envelope | **P** | Stage 5 |
+| 32 | Client auth ≠ operator auth | separate concerns | **Done (Stage 5):** client signatures cannot call `/control/*`; operator token cannot submit orders; control routes disabled when no token is configured | **P** | Stage 5 |
 | **Read path / indexer** | | | | | |
-| 33 | Kafka/Redpanda event stream | indexer Kafka | None | **A** | Stage 6 |
-| 34 | `lq-indexer` → Postgres | indexer/services/ender | `PostgresStore` best-effort market/exec dump | **R** | Stage 6 |
-| 35 | REST read API for fills/orders/positions | indexer REST | Engine `/api/v1/*` (live engine state, not derived) | **P** | Stage 6 |
-| 36 | WS fan-out via Redis | indexer WS | Dashboard 1s polling | **R** | Stage 6 |
-| 37 | Indexer crash-safe (async lag OK) | indexer isolation | Same process as trading today if wired naively | **A** | Stage 6 |
+| 33 | Kafka/Redpanda event stream | indexer Kafka | **Done (Stage 6):** post-commit `IndexEventEnvelope`s (orders/fills/positions/funding/sequence/transfers/liquidations/oracle) published to a single-partition topic; publish is non-blocking and off the money path | **P** | Stage 6 |
+| 34 | `lq-indexer` → Postgres | indexer/services/ender | **Done (Stage 6):** deterministic projection plus Postgres checkpoint `(next_offset, projection)`; in-memory store for tests. **Real Postgres round-trip not yet executed here** | **P** | Stage 6 |
+| 35 | REST read API for fills/orders/positions | indexer REST | **Done (Stage 6):** `/v1/orders`, `/v1/fills`, `/v1/positions`, `/v1/sequence`, `/v1/status` served from the derived projection, not engine state | **P** | Stage 6 |
+| 36 | WS fan-out via Redis | indexer WS | **Done in-process (Stage 6):** `/v1/ws` snapshot + ordered envelopes with lag notices; not Redis-backed, so multi-instance fan-out is not implemented | **P** | Stage 6 |
+| 37 | Indexer crash-safe (async lag OK) | indexer isolation | **Done (Stage 6):** separate process/crate, checkpointed restart, idempotent duplicates, fail-closed gaps/version mismatch; gateway never blocks on the broker. **Real-broker restart not yet executed here** | **P** | Stage 6 |
 | **Replication** | | | | | |
-| 38 | Multi-node identical state | CometBFT validators | Single process | **A** | Stage 7 |
-| 39 | Raft (openraft) hot standby | consensus | None | **A** | Stage 7 |
-| 40 | Failover + hash compare / halt | evidence / app hash | None | **A** | Stage 7 |
-| 41 | CometBFT/ABCI design | ABCI | N/A | **A** | Stage 7 design note |
+| 38 | Multi-node identical state | CometBFT validators | **Done (Stage 7):** `lq-consensus` runs 3 `raft-node` processes over openraft 0.9.26; each has a durable Raft log and `PerpsState`; committed state hashes match across nodes. **Gateway is not yet wired to the cluster** (it still writes its local WAL) | **P** | Stage 7 |
+| 39 | Raft (openraft) hot standby | consensus | **Done (Stage 7):** maintained openraft 0.9.26 with file-backed log/state, quorum commit, follower replication, leader failover and restart recovery; `apps/raft-node` binary. See `docs/stages/STAGE_7_RAFT.md` | **P** | Stage 7 |
+| 40 | Failover + hash compare / halt | evidence / app hash | **Done (Stage 7):** leader kill elects a new leader and continues the sequence; `/v1/verify` + periodic/in-band comparison latch a fail-closed divergence flag at equal applied index | **P** | Stage 7 |
+| 41 | CometBFT/ABCI design | ABCI | **Design note (Stage 7):** block height ↔ global seq, `apply` ↔ `FinalizeBlock`, app hash ↔ `state_hash`, tx ↔ committed payload. No ABCI code or validator set is implemented | **P** | Stage 7 design note |
 | **Strategy as client** | | | | | |
-| 42 | MM bot external to core | v4-clients | Strategy **in-process** in engine loop | **R** | Stage 8 |
+| 42 | MM bot external to core | v4-clients | **Done (Stage 8):** `lq-mm-client` runs the same `MarketMakingStrategy` outside the money path and submits Ed25519-signed quotes through the authenticated Gateway; `mm-client` paper binary; E2E paper fills over real HTTP. No venue adapter | **P** | Stage 8 |
 | 43 | Optional dYdX venue adapter | v4-clients / full node | Solana/CEX adapters only; Solana not in workspace | **P** | Stage 8 optional |
 | **Determinism / numerics** | | | | | |
 | 44 | Fixed-point only in state | int prices | `rust_decimal::Decimal` (fixed-point) for money; **OK foundation** | **P** | keep; tighten |
@@ -232,17 +232,17 @@ Legend: **P** = present (partial), **A** = absent, **R** = present but wrong sha
 | 46 | No wall-clock in SM | block time from consensus | **Done in `lq-sequencer`:** `ts_ms` on entry; `LedgerState` never calls `now()`. Legacy risk/API still use wall clock outside SM | **P** | Stage 1 ✅ (legacy paths later) |
 | 47 | No HashMap iteration in SM | deterministic iteration | **Done in `LedgerState`:** `BTreeMap` only. `EngineState` still DashMap until cutover | **P** | Stage 1 ✅ |
 | 48 | No RNG in SM | deterministic | **Done in `LedgerState`/sequencer:** no RNG. Paper venue RNG remains simulation-only | **P** | Stage 1 ✅ |
-| 49 | Replica hash comparison | app hash | Hash primitive ready; cross-node compare is Stage 7 | **A** | Stage 1 primitive + Stage 7 |
+| 49 | Replica hash comparison | app hash | **Done (Stage 7):** `/v1/hash` per node; `/v1/verify` and the background/in-band monitor compare hashes at equal applied index and latch fail-closed divergence | **P** | Stage 1 primitive + Stage 7 ✅ |
 | **Testing** | | | | | |
 | 50 | proptest matching + margin invariants | property tests | **Stage 1:** proptest seq monotonicity + codec roundtrip; **Stage 2:** book/order consistency; **Stage 3:** collateral conservation, Σpos=0, flag freshness, replay determinism on seeded logs | **P** | each stage ✅ (1–3) |
 | 51 | Fuzz order parser + log decoder | fuzzing | **Stage 1:** proptest + structured garbage on `decode_entry` (no panic) | **P** | Stages 1 ✅, 5 |
 | 52 | Replay: empty log → same hash | state sync | **Done:** `rebuild_empty_log` / snapshot rebuild vs live hash; backtest cross-check | **P** | Stage 1 ✅ |
-| 53 | Chaos: kill leader, partition, corrupt WAL | e2e | **Partial:** corrupt WAL tail recovery tested; network chaos in Stage 7 | **P** | Stage 7 |
+| 53 | Chaos: kill leader, partition, corrupt WAL | e2e | **Partial (Stage 7):** leader kill, quorum loss, full 3-process restart and out-of-band state corruption are tested; a "partition" is simulated by stopping nodes (not a true split-brain network); WAL tail corruption is Stage 1 | **P** | Stage 7 |
 | 54 | Criterion p50/p99 match + liquidation budgets | — | **Stage 1:** sequencer append/replay/apply benches; **Stage 2:** match benches; **Stage 3:** `apply_place_with_margin_check` ~2.1 µs, `liquidate_underwater_position` ~648 ns, `state_hash_2000_subaccounts` ~253 µs | **P** | Stages 2–3 ✅ |
 | **Observability** | | | | | |
 | 55 | Per-stage latency histograms | — | `lq_latency_ns{stage}` exists | **P** | extend stages |
-| 56 | Indexer sequence-lag gauges | — | Topic drop counters only | **A** | Stage 6 |
-| 57 | State-hash mismatch alert | — | None | **A** | Stages 1, 7 |
+| 56 | Indexer sequence-lag gauges | - | **Done (Stage 6):** `/v1/status` and Prometheus `aegis_indexer_lag_records`, processed/duplicate/error/gap counters, last sequence; dashboard chip | **P** | Stage 6 |
+| 57 | State-hash mismatch alert | — | **Partial (Stage 7):** `/v1/status` exposes `diverged`, `/v1/verify` returns mismatches, and the monitor logs an error; no Prometheus metric/external alert yet | **P** | Stages 1, 7 |
 | 58 | Order/fill counters | — | Metrics exist for events/fills | **P** | extend |
 | **Platform constraints (must hold)** | | | | | |
 | 59 | Paper default, live disabled | — | Enforced | **P** | keep |
@@ -290,7 +290,7 @@ Today API/metrics read the same process state. Stage 6 splits: trading publishes
 ### 4.7 Workspace hygiene
 
 - Add `crates/solana/{types,data,execution}` to workspace members **or** document exclusion (docs currently claim they are first-class).
-- Geyser TODO (`tonic`) and placeholder program IDs remain out of scope for Stages 1–8 unless needed for oracle adapters.
+- The Yellowstone Geyser monitor is a separate processed-transaction read path; it is not part of the Stage 1–8 replicated money path.
 
 ---
 
@@ -304,12 +304,12 @@ Each stage = one PR-sized change: design note + code + invariant tests + docs + 
 | **2** | CLOB | **✅ Done** — `lq-clob`: order-level book, TIF, STP, cancel/replace, ST vs stateful; `apply` returns `ApplyOutput`s | proptest price-time priority, conservation of qty; no-RNG match; p50/p99 match bench |
 | **3** | Perps + margin | **✅ Done** — `lq-perps`: subaccounts, IM/MM, pre-trade checks (limits absorbed from `lq-risk`), liquidation @ bankruptcy price, insurance, ADL, funding, block invariants; `Transfer`/`Liquidate`/`SettleFunding` entries | proptest collateral conservation + Σpositions=0 + replay determinism; 23 behavior tests; liquidation bench |
 | **4** | Oracle | **✅ Done** — `lq-oracle`: multi-source median + outlier reject (`ObservationBook`, pure `aggregate()`), `OraclePrice` log entries, `OracleBook` embedded in `PerpsState` with deviation (halt + override re-baseline) and log-driven staleness gates on place/replace/liquidate/settle-funding | prop: median/outlier + order independence + never-panics; deviation halt/override; staleness gate; replay determinism on oracle logs; 21 behavior + 34 unit tests |
-| **5** | Gateway | Signed orders (ed25519), rate limits, validation, WS ingress → sequencer | Signature accept/reject fuzz; rate limit props; parser fuzz |
-| **6** | Indexer + stream | Emit fill/order/position/funding → Kafka; `lq-indexer` → Postgres + REST + Redis WS | Lag gauges; crash-restart from offset; API contract tests |
-| **7** | Raft | `openraft` 3-node, hot standby, failover, periodic hash compare + halt on mismatch | Chaos: leader kill, partition, WAL tail corruption |
-| **8** | MM as client | Extract `MarketMakingStrategy` to external binary using gateway client; optional dYdX venue adapter | E2E paper: bot quotes via gateway; backtest parity story |
+| **5** | Gateway | **✅ Done (paper-only)** — `lq-gateway`: canonical signed envelopes (Ed25519, `aegis.order.v1`), schema/timestamp/nonce/rate validation, separate client vs operator auth, REST + WS ingress into `Sequencer<PerpsState>`; `gateway` binary. See `docs/stages/STAGE_5_GATEWAY.md` | Signed accept/reject, replay/nonce/rate/skew, schema, auth separation, sequencer admission |
+| **6** | Indexer + stream | **Implemented, integration-unvalidated** — post-commit `IndexEventEnvelope`s → single-partition Kafka/Redpanda; `lq-indexer` projection + Postgres checkpoint + REST/WS; dashboard status chip; lag/error metrics. See `docs/stages/STAGE_6_INDEXER.md` | Ordered fold, idempotency, gap/version fail-closed, restart from checkpoint, REST contracts, WS delivery; real-broker tests written but blocked on unavailable Docker daemon |
+| **7** | Raft | **✅ Done locally** — `lq-consensus` on openraft 0.9.26: 3-node replicated `PerpsState`, durable file log/state, quorum commit, leader-only writes, follower replication, failover, restart recovery, hash verify + fail-closed divergence; `apps/raft-node`. See `docs/stages/STAGE_7_RAFT.md`. Gateway cutover still pending | 5 real-TCP in-process cluster tests + 1 three-process OS test (commit/replicate/failover/restart); divergence test |
+| **8** | MM as client | **✅ Done (paper-only)** — `lq-mm-client`: strategy outside the money path, Ed25519-signed commands through the Gateway, deterministic order ids, stale/duplicate/rate/reconnect handling; `apps/mm-client`; decision-level backtest parity. See `docs/stages/STAGE_8_MM_CLIENT.md`. Optional dYdX adapter not implemented | 7 real-HTTP paper E2E tests + 1 backtest-parity test |
 
-**Explicit non-goals until later:** real live trading mode, on-chain Solana execution, full ADL sophistication, CometBFT implementation (design note only in Stage 7).
+**Explicit non-goals until later:** live CEX trading, Raydium live execution, mainnet validation/production authorization for the gated Jupiter V2 SOL/USDC rebalancer, full ADL sophistication, and CometBFT implementation (design note only in Stage 7). The Jupiter path is separate from the replicated Stage 1–8 money path.
 
 ---
 
@@ -328,10 +328,10 @@ Each stage = one PR-sized change: design note + code + invariant tests + docs + 
 | `lq-perps` | **Stage 3 done:** subaccounts, margin, liquidation, insurance, ADL, funding composed over `lq-clob` |
 | `lq-orderbook` | Feed-level book stays market-data only (analytics/oracle inputs); not the client book |
 | `lq-backtest` | Stage 1 cross-checked via shared determinism; later re-based on sequencer log |
-| `lq-api` control routes | Remain for ops; order ingress moves to Gateway (Stage 5) |
-| `lq-persistence` Postgres | Audit/debug only; indexer owns client-facing history (Stage 6) |
+| `lq-api` control routes | Remain for ops; order ingress moved to Gateway (Stage 5, done) |
+| `lq-persistence` Postgres | Audit/debug only; indexer owns client-facing history (Stage 6, implemented) |
 | `lq-telemetry` | Extend histograms/gauges/alerts per stage |
-| `web/` dashboard | Later: point at indexer REST/WS (post Stage 6); auth header still missing |
+| `web/` dashboard | Stage 6: polls indexer `/v1/status` and shows IDX seq/lag; client-facing reads still point at engine API until fully cut over |
 | Solana crates | Optional Stage 8 adapter; fix workspace membership separately |
 
 ---
@@ -372,4 +372,20 @@ Phase 0 complete. **Plan approved with §7.1 decisions locked.**
 
 **Stage 4: complete** — see `docs/stages/STAGE_4_ORACLE.md`.
 
-**Next:** Stage 5 (Gateway) — start only on explicit go-ahead.
+**Stage 5: complete (paper-only)** — see `docs/stages/STAGE_5_GATEWAY.md`.
+
+**Stage 6: implemented; real Kafka/Postgres integration tests pending** — see
+`docs/stages/STAGE_6_INDEXER.md`.
+
+**Stage 7: complete locally (paper-only)** — see `docs/stages/STAGE_7_RAFT.md`.
+Three real processes replicate and fail over; the Gateway is not yet wired to
+the Raft cluster.
+
+**Stage 8: complete (paper-only)** — see `docs/stages/STAGE_8_MM_CLIENT.md`.
+The external MM client trades through the authenticated Gateway and matches the
+in-process backtest at the quote-decision level. There is no live venue adapter,
+and the Gateway still writes its local WAL rather than the Raft cluster.
+
+**Next:** no further stage is authorized. Remaining gaps are deployment
+integration (Gateway → Raft, real market-data feed, real Kafka/Postgres
+integration tests) rather than a new roadmap stage.

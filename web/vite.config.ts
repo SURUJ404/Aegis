@@ -25,7 +25,7 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      "/api": { target: apiTarget, changeOrigin: true },
+      "/api": { target: apiTarget, changeOrigin: true, ws: true },
       "/healthz": { target: apiTarget, changeOrigin: true },
     },
   },

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use lq_core::bus::EventBus;
 use lq_core::config::{MarketMakingConfig, PaperSimConfig, RiskConfig};
 use lq_core::event::{ExecutionEvent, MarketEvent};
-use lq_core::models::{MarketRegime, MarketState, Order, StrategyDecision};
+use lq_core::models::{Inventory, MarketRegime, MarketState, Order, Position, StrategyDecision};
 use lq_exchange::spec::InstrumentSpec;
 use lq_execution::paper::PaperExecutionVenue;
 use lq_execution::positions::PositionManager;
@@ -58,6 +58,21 @@ impl Default for BacktestConfig {
     }
 }
 
+/// One strategy invocation captured by [`BacktestRunner::enable_observation`].
+///
+/// The exact inputs and output of a decision are recorded so an external
+/// strategy client can be fed the same observations and compared against the
+/// in-process backtest (Stage 8 parity).
+#[derive(Debug, Clone)]
+pub struct DecisionObservation {
+    pub market: MarketState,
+    pub inventory: Option<Inventory>,
+    pub position: Option<Position>,
+    pub halted: bool,
+    pub running: bool,
+    pub decision: StrategyDecision,
+}
+
 /// Runs a deterministic backtest. Construct once, call [`run`](BacktestRunner::run)
 /// with a recorded event sequence.
 pub struct BacktestRunner {
@@ -80,6 +95,8 @@ pub struct BacktestRunner {
     vol_ema: f64,
     last_quote_ts: Option<TimestampMs>,
     reject_breakdown: BTreeMap<String, u64>,
+    observations: Vec<DecisionObservation>,
+    observe: bool,
 }
 
 impl BacktestRunner {
@@ -144,11 +161,24 @@ impl BacktestRunner {
             vol_ema: 0.0,
             last_quote_ts: None,
             reject_breakdown: BTreeMap::new(),
+            observations: Vec::new(),
+            observe: false,
         }
     }
 
     pub fn config(&self) -> &BacktestConfig {
         &self.cfg
+    }
+
+    /// Record every strategy input/output for parity checks. Off by default so
+    /// ordinary runs do not retain market snapshots.
+    pub fn enable_observation(&mut self, enabled: bool) {
+        self.observe = enabled;
+    }
+
+    /// Observations captured so far, in decision order.
+    pub fn observations(&self) -> &[DecisionObservation] {
+        &self.observations
     }
 
     /// Blocking entry point for callers with **no** current Tokio runtime
@@ -247,6 +277,19 @@ impl BacktestRunner {
             halted,
             true,
         );
+
+        if self.observe {
+            for decision in &decisions {
+                self.observations.push(DecisionObservation {
+                    market: market.clone(),
+                    inventory: inventory.clone(),
+                    position: position.clone(),
+                    halted,
+                    running: true,
+                    decision: decision.clone(),
+                });
+            }
+        }
 
         for decision in decisions {
             match decision {

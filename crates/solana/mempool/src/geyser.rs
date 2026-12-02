@@ -19,17 +19,22 @@ use crate::{now_ms, ObservedTransaction, SolanaGeyserConfig, SolanaMempool};
 #[cfg(unix)]
 pub async fn run_transaction_feed(config: SolanaGeyserConfig, mempool: SolanaMempool) {
     mempool.configure(&config);
+    let mut backoff = Duration::from_secs(2);
     loop {
         mempool.set_feed_state(false, None);
         match connect_and_stream(&config, &mempool).await {
-            Ok(()) => mempool.set_feed_state(false, Some("Geyser stream ended".to_owned())),
+            Ok(()) => {
+                mempool.set_feed_state(false, Some("Geyser stream ended".to_owned()));
+                backoff = Duration::from_secs(2);
+            }
             Err(error) => {
                 let message = redact_error(error.to_string(), &config);
                 tracing::warn!(error = %message, "Solana transaction feed disconnected");
                 mempool.set_feed_state(false, Some(message));
             }
         }
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        tokio::time::sleep(backoff).await;
+        backoff = (backoff * 2).min(Duration::from_secs(30));
     }
 }
 
@@ -60,10 +65,14 @@ async fn connect_and_stream(
     config: &SolanaGeyserConfig,
     mempool: &SolanaMempool,
 ) -> anyhow::Result<()> {
-    let mut client = GeyserGrpcClient::build_from_shared(config.endpoint.clone())?
-        .x_token(config.token.clone())?
-        .connect()
-        .await?;
+    let mut client = tokio::time::timeout(
+        Duration::from_secs(10),
+        GeyserGrpcClient::build_from_shared(config.endpoint.clone())?
+            .x_token(config.token.clone())?
+            .connect(),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("Geyser connection timed out"))??;
     let request = SubscribeRequest {
         transactions: HashMap::from([(
             "non_vote_transactions".to_owned(),
@@ -83,7 +92,12 @@ async fn connect_and_stream(
         commitment: Some(0),
         ..Default::default()
     };
-    let (_sink, mut stream) = client.subscribe_with_request(Some(request)).await?;
+    let (_sink, mut stream) = tokio::time::timeout(
+        Duration::from_secs(10),
+        client.subscribe_with_request(Some(request)),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("Geyser subscription timed out"))??;
     mempool.set_feed_state(true, None);
 
     while let Some(update) = stream.next().await {

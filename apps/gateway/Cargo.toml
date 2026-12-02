@@ -1,0 +1,25 @@
+[package]
+name = "gateway"
+description = "Paper-only signed-order Gateway process: client order ingress into the sequencer."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "gateway"
+path = "src/main.rs"
+
+[dependencies]
+lq-gateway = { path = "../../crates/lq-gateway" }
+lq-indexer = { path = "../../crates/indexer" }
+lq-perps = { path = "../../crates/perps" }
+lq-sequencer = { path = "../../crates/sequencer" }
+axum = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+anyhow = { workspace = true }
+dotenvy = { workspace = true }
+
+[lints]
+workspace = true

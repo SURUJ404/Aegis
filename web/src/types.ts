@@ -100,6 +100,7 @@ export interface StateSummary {
   risk: RiskStatus;
   strategy_running: boolean;
   uptime_ms: number;
+  solana_swap_enabled: boolean;
 }
 
 export interface ControlResponse {

@@ -29,6 +29,7 @@ use lq_telemetry::Metrics;
 use lq_types::{Price, Qty, Side, TimeInForce};
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
+use tokio::sync::{mpsc, oneshot};
 use tower_http::limit::RequestBodyLimitLayer;
 use uuid::Uuid;
 
@@ -53,6 +54,8 @@ pub struct ApiState {
     pub metrics: Option<Arc<Metrics>>,
     /// Optional monitor of processed Solana transactions from Yellowstone.
     pub solana_mempool: Option<SolanaMempool>,
+    /// Live Jupiter swap requests are handled by the engine's execution loop.
+    pub solana_swap_tx: Option<mpsc::Sender<SolanaSwapCommand>>,
 }
 
 impl ApiState {
@@ -67,6 +70,7 @@ impl ApiState {
             web: None,
             metrics: None,
             solana_mempool: None,
+            solana_swap_tx: None,
         }
     }
 
@@ -106,6 +110,11 @@ impl ApiState {
         self.solana_mempool = Some(mempool);
         self
     }
+
+    pub fn with_solana_swaps(mut self, sender: mpsc::Sender<SolanaSwapCommand>) -> Self {
+        self.solana_swap_tx = Some(sender);
+        self
+    }
 }
 
 /// Build the full control-plane router.
@@ -125,6 +134,8 @@ pub fn build_router(state: ApiState) -> Router {
         .route("/api/v1/book", get(book_levels))
         .route("/api/v1/log", get(log_entries))
         .route("/api/v1/solana/mempool", get(solana_mempool))
+        .route("/api/v1/solana/swap/quote", post(quote_solana_swap))
+        .route("/api/v1/solana/swap", post(execute_solana_swap))
         .route("/api/v1/control/start", post(publish_start))
         .route("/api/v1/control/stop", post(publish_stop))
         .route("/api/v1/control/reset", post(publish_reset))
@@ -390,6 +401,7 @@ pub struct StateSummary {
     pub uptime_ms: u64,
     /// Latest hot-path latency percentiles (nanoseconds).
     pub latency: LatencySnapshot,
+    pub solana_swap_enabled: bool,
 }
 
 async fn healthz() -> &'static str {
@@ -403,6 +415,7 @@ async fn solana_mempool(State(api): State<ApiState>) -> Response {
             Json(serde_json::json!({
                 "configured": false,
                 "connected": false,
+                "token_configured": false,
                 "status": "not_configured",
                 "source": "Yellowstone Geyser processed transaction stream",
                 "commitment": "processed; not a global pending mempool",
@@ -521,7 +534,200 @@ async fn state_summary(State(api): State<ApiState>) -> Json<StateSummary> {
             .as_u64()
             .saturating_sub(state.started_at.as_u64()),
         latency: state.latency_snapshot(),
+        solana_swap_enabled: api.solana_swap_tx.is_some(),
     })
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum SolanaSwapSide {
+    Buy,
+    Sell,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum SolanaSwapAction {
+    Quote,
+    Execute,
+}
+
+#[derive(Debug)]
+pub struct SolanaSwapCommand {
+    pub action: SolanaSwapAction,
+    pub side: SolanaSwapSide,
+    pub amount: String,
+    pub minimum_output_amount: Option<String>,
+    pub reply: oneshot::Sender<Result<SolanaSwapReply, SolanaSwapError>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", content = "data", rename_all = "snake_case")]
+pub enum SolanaSwapReply {
+    Quote(SolanaSwapQuote),
+    Executed(SolanaSwapReceipt),
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SolanaSwapQuote {
+    pub side: SolanaSwapSide,
+    pub input_token: &'static str,
+    pub output_token: &'static str,
+    pub input_amount: String,
+    pub output_amount: String,
+    pub minimum_output_amount: String,
+    pub minimum_output_base_units: String,
+    pub slippage_bps: u16,
+    pub quoted_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SolanaSwapReceipt {
+    pub signature: String,
+    pub confirmed: bool,
+    pub input_amount: String,
+    pub output_amount: String,
+    pub network_fee_lamports: String,
+}
+
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum SolanaSwapError {
+    #[error("manual Jupiter swaps are not configured in this engine")]
+    NotConfigured,
+    #[error("start the engine before submitting a live swap")]
+    EngineNotRunning,
+    #[error("kill switch is engaged")]
+    KillSwitchEngaged,
+    #[error("an earlier Solana execution needs reconciliation")]
+    ReconciliationRequired,
+    #[error("amount is invalid or below the supported token precision")]
+    InvalidAmount,
+    #[error("swap exceeds the configured per-trade limit")]
+    TradeLimitExceeded,
+    #[error("swap exceeds the remaining daily risk budget")]
+    DailyBudgetExceeded,
+    #[error("wallet balance is insufficient or would breach the SOL reserve")]
+    InsufficientBalance,
+    #[error("quote expired or no longer meets its displayed minimum output")]
+    QuoteExpired,
+    #[error("the swap could not be completed; check engine logs before retrying")]
+    ExecutionFailed,
+    #[error("swap outcome is unknown; do not retry before reconciliation (signature {0})")]
+    UnknownOutcome(String),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SolanaSwapQuoteBody {
+    side: SolanaSwapSide,
+    amount: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SolanaSwapExecuteBody {
+    side: SolanaSwapSide,
+    amount: String,
+    minimum_output_amount: String,
+}
+
+async fn quote_solana_swap(
+    State(api): State<ApiState>,
+    Json(body): Json<SolanaSwapQuoteBody>,
+) -> Response {
+    request_solana_swap(&api, SolanaSwapAction::Quote, body.side, body.amount, None).await
+}
+
+async fn execute_solana_swap(
+    State(api): State<ApiState>,
+    Json(body): Json<SolanaSwapExecuteBody>,
+) -> Response {
+    request_solana_swap(
+        &api,
+        SolanaSwapAction::Execute,
+        body.side,
+        body.amount,
+        Some(body.minimum_output_amount),
+    )
+    .await
+}
+
+async fn request_solana_swap(
+    api: &ApiState,
+    action: SolanaSwapAction,
+    side: SolanaSwapSide,
+    amount: String,
+    minimum_output_amount: Option<String>,
+) -> Response {
+    let Some(sender) = api.solana_swap_tx.as_ref() else {
+        return swap_error(SolanaSwapError::NotConfigured);
+    };
+    if amount.trim().is_empty() || amount.len() > 64 {
+        return swap_error(SolanaSwapError::InvalidAmount);
+    }
+    let (reply, response) = oneshot::channel();
+    let command = SolanaSwapCommand {
+        action,
+        side,
+        amount,
+        minimum_output_amount,
+        reply,
+    };
+    if sender.try_send(command).is_err() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({ "error": "live swap queue unavailable; retry later" })),
+        )
+            .into_response();
+    }
+    match tokio::time::timeout(std::time::Duration::from_secs(45), response).await {
+        Ok(Ok(Ok(reply))) => match (action, reply) {
+            (SolanaSwapAction::Quote, SolanaSwapReply::Quote(quote)) => Json(quote).into_response(),
+            (SolanaSwapAction::Execute, SolanaSwapReply::Executed(receipt)) => {
+                Json(receipt).into_response()
+            }
+            _ => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "engine returned an invalid swap response" })),
+            )
+                .into_response(),
+        },
+        Ok(Ok(Err(error))) => swap_error(error),
+        Ok(Err(_)) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({ "error": "live swap handler stopped; check engine state" })),
+        )
+            .into_response(),
+        Err(_) => (
+            StatusCode::GATEWAY_TIMEOUT,
+            Json(serde_json::json!({
+                "error": "swap request timed out; its outcome may be unknown, do not retry before checking engine state"
+            })),
+        )
+            .into_response(),
+    }
+}
+
+fn swap_error(error: SolanaSwapError) -> Response {
+    let status = match &error {
+        SolanaSwapError::NotConfigured => StatusCode::SERVICE_UNAVAILABLE,
+        SolanaSwapError::EngineNotRunning
+        | SolanaSwapError::KillSwitchEngaged
+        | SolanaSwapError::ReconciliationRequired
+        | SolanaSwapError::DailyBudgetExceeded
+        | SolanaSwapError::QuoteExpired => StatusCode::CONFLICT,
+        SolanaSwapError::InvalidAmount
+        | SolanaSwapError::TradeLimitExceeded
+        | SolanaSwapError::InsufficientBalance => StatusCode::UNPROCESSABLE_ENTITY,
+        SolanaSwapError::ExecutionFailed => StatusCode::BAD_GATEWAY,
+        SolanaSwapError::UnknownOutcome(_) => StatusCode::SERVICE_UNAVAILABLE,
+    };
+    let body = match &error {
+        SolanaSwapError::UnknownOutcome(signature) => {
+            serde_json::json!({ "error": error.to_string(), "signature": signature })
+        }
+        _ => serde_json::json!({ "error": error.to_string() }),
+    };
+    (status, Json(body)).into_response()
 }
 
 async fn list_positions(State(api): State<ApiState>) -> Json<Vec<Position>> {
@@ -1291,6 +1497,7 @@ mod tests {
         let snapshot: serde_json::Value =
             serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
                 .unwrap();
+        assert_eq!(snapshot["token_configured"], false);
         assert_eq!(snapshot["transactions"][0]["signature"], "signature-1");
         assert_eq!(snapshot["transactions"][0]["slot"], 42);
         assert_eq!(
@@ -1421,6 +1628,78 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res.status(), HttpStatus::OK);
+    }
+
+    #[tokio::test]
+    async fn manual_solana_swap_quotes_require_auth_and_reach_engine() {
+        let (sender, mut receiver) = mpsc::channel(1);
+        let app = build_router(
+            ApiState::new(EngineState::new(), Arc::new(EventBus::new()))
+                .with_token(Some("s3cret".into()))
+                .with_solana_swaps(sender),
+        );
+        let request = || {
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/solana/swap/quote")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"side":"buy","amount":"10"}"#))
+                .unwrap()
+        };
+
+        let response = app.clone().oneshot(request()).await.unwrap();
+        assert_eq!(response.status(), HttpStatus::UNAUTHORIZED);
+        assert!(receiver.try_recv().is_err());
+
+        let handler = tokio::spawn(async move {
+            let command = receiver.recv().await.unwrap();
+            assert!(matches!(command.action, SolanaSwapAction::Quote));
+            assert_eq!(command.side, SolanaSwapSide::Buy);
+            assert_eq!(command.amount, "10");
+            command
+                .reply
+                .send(Ok(SolanaSwapReply::Quote(SolanaSwapQuote {
+                    side: SolanaSwapSide::Buy,
+                    input_token: "USDC",
+                    output_token: "SOL",
+                    input_amount: "10".into(),
+                    output_amount: "0.05".into(),
+                    minimum_output_amount: "0.04975".into(),
+                    minimum_output_base_units: "49750000".into(),
+                    slippage_bps: 50,
+                    quoted_at_ms: 1,
+                })))
+                .unwrap();
+        });
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/solana/swap/quote")
+                    .header("authorization", "Bearer s3cret")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"side":"buy","amount":"10"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), HttpStatus::OK);
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(body["output_amount"], "0.05");
+        assert_eq!(body["minimum_output_base_units"], "49750000");
+        handler.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn unknown_swap_error_returns_the_signature_for_reconciliation() {
+        let response = swap_error(SolanaSwapError::UnknownOutcome("signature-1".into()));
+        assert_eq!(response.status(), HttpStatus::SERVICE_UNAVAILABLE);
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(body["signature"], "signature-1");
     }
 
     fn btc() -> lq_types::Symbol {

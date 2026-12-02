@@ -78,7 +78,8 @@ impl OrderIntent {
     }
 
     pub fn is_expired(&self, now_ms: u64) -> bool {
-        now_ms.saturating_sub(self.created_at_ms) > (self.ttl_secs as u64 * 1000)
+        now_ms < self.created_at_ms
+            || now_ms.saturating_sub(self.created_at_ms) > (self.ttl_secs as u64 * 1000)
     }
 }
 
@@ -111,5 +112,20 @@ mod tests {
 
         assert!(!intent.is_expired(5_000));
         assert!(intent.is_expired(15_001));
+    }
+
+    #[test]
+    fn future_dated_intents_are_not_executable() {
+        let mut intent = OrderIntent::new(
+            SolanaMarketId::new(SolanaProgram::JupiterV6, "jupiter-v2"),
+            Side::Bid,
+            "USDC",
+            "SOL",
+            1,
+            1,
+        )
+        .with_ttl_secs(30);
+        intent.created_at_ms = 1;
+        assert!(intent.is_expired(0));
     }
 }

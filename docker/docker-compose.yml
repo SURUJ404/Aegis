@@ -59,6 +59,87 @@ services:
     ports:
       - "6379:6379"
 
+  # Single-node Redpanda is the local Kafka-compatible event log for the
+  # Stage 6 read path (orders/fills/positions/sequence). It is NOT on the
+  # money path: the gateway writes the WAL first and only then publishes.
+  redpanda:
+    image: redpandadata/redpanda:v24.2.18
+    command:
+      - redpanda
+      - start
+      - --overprovisioned
+      - --smp
+      - "1"
+      - --memory
+      - 512M
+      - --reserve-memory
+      - 0M
+      - --node-id
+      - "0"
+      - --check=false
+      - --kafka-addr
+      - PLAINTEXT://0.0.0.0:9092
+      - --advertise-kafka-addr
+      - PLAINTEXT://redpanda:9092
+    ports:
+      - "19092:9092"
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -q 'Healthy:.*true'"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # Paper-only signed-order gateway (Stage 5/6). Client Ed25519 keys are
+  # supplied at deploy time via AEGIS_GATEWAY_CLIENTS; with no keys every
+  # client request is rejected, which is the safe default.
+  gateway:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.service
+      args:
+        BIN: gateway
+    image: lq/gateway:0.1.0
+    environment:
+      AEGIS_GATEWAY_BIND: 0.0.0.0:8090
+      AEGIS_GATEWAY_DATA_DIR: /data/gateway
+      AEGIS_GATEWAY_OPERATOR_TOKEN: ${AEGIS_GATEWAY_OPERATOR_TOKEN:-}
+      AEGIS_GATEWAY_CLIENTS: ${AEGIS_GATEWAY_CLIENTS:-}
+      AEGIS_GATEWAY_RATE_LIMIT: ${AEGIS_GATEWAY_RATE_LIMIT:-100}
+      AEGIS_KAFKA_BROKERS: redpanda:9092
+      AEGIS_KAFKA_TOPIC: aegis.events
+    ports:
+      - "18090:8090"
+    volumes:
+      - gatewaydata:/data/gateway
+    depends_on:
+      redpanda:
+        condition: service_healthy
+
+  # Read-path indexer (Stage 6). Consumes the event log, checkpoints the
+  # projection in Postgres and serves REST/WS. Never imported by the money path.
+  indexer:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.service
+      args:
+        BIN: indexer
+    image: lq/indexer:0.1.0
+    environment:
+      AEGIS_INDEXER_BIND: 0.0.0.0:8091
+      AEGIS_KAFKA_BROKERS: redpanda:9092
+      AEGIS_KAFKA_TOPIC: aegis.events
+      AEGIS_KAFKA_PARTITION: "0"
+      AEGIS_POSTGRES_URL: postgres://${POSTGRES_USER:-lq}:${POSTGRES_PASSWORD:-change_me_in_production}@postgres:5432/${POSTGRES_DB:-liquidity}
+      AEGIS_INDEXER_CHECKPOINT_KEY: default
+      AEGIS_INDEXER_FROM: earliest
+    ports:
+      - "18091:8091"
+    depends_on:
+      redpanda:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+
   prometheus:
     image: prom/prometheus:latest
     volumes:
@@ -95,3 +176,4 @@ services:
 
 volumes:
   pgdata:
+  gatewaydata:

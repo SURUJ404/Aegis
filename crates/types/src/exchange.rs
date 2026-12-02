@@ -26,6 +26,8 @@ pub enum Exchange {
     Binance,
     /// Bybit live venue. Live order routing requires explicit opt-in.
     Bybit,
+    /// Jupiter Swap API on Solana.
+    Jupiter,
     /// Raydium CLMM on Solana.
     RaydiumClmm,
     /// Orca Whirlpools on Solana.
@@ -44,6 +46,7 @@ impl Exchange {
             Self::Okx
                 | Self::Binance
                 | Self::Bybit
+                | Self::Jupiter
                 | Self::RaydiumClmm
                 | Self::OrcaWhirlpools
                 | Self::Phoenix
@@ -55,7 +58,11 @@ impl Exchange {
     pub fn is_solana(self) -> bool {
         matches!(
             self,
-            Self::RaydiumClmm | Self::OrcaWhirlpools | Self::Phoenix | Self::OpenBook
+            Self::Jupiter
+                | Self::RaydiumClmm
+                | Self::OrcaWhirlpools
+                | Self::Phoenix
+                | Self::OpenBook
         )
     }
 
@@ -67,6 +74,7 @@ impl Exchange {
             Self::Okx => "okx",
             Self::Binance => "binance",
             Self::Bybit => "bybit",
+            Self::Jupiter => "jupiter",
             Self::RaydiumClmm => "raydium_clmm",
             Self::OrcaWhirlpools => "orca_whirlpools",
             Self::Phoenix => "phoenix",
@@ -91,6 +99,7 @@ impl FromStr for Exchange {
             "okx" => Ok(Self::Okx),
             "binance" => Ok(Self::Binance),
             "bybit" => Ok(Self::Bybit),
+            "jupiter" => Ok(Self::Jupiter),
             "raydium_clmm" | "raydium" => Ok(Self::RaydiumClmm),
             "orca_whirlpools" | "orca" => Ok(Self::OrcaWhirlpools),
             "phoenix" => Ok(Self::Phoenix),
@@ -142,5 +151,7 @@ mod tests {
     fn live_flag() {
         assert!(!Exchange::Paper.is_live());
         assert!(Exchange::Okx.is_live());
+        assert!(Exchange::Jupiter.is_live());
+        assert!(Exchange::Jupiter.is_solana());
     }
 }

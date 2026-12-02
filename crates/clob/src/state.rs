@@ -559,6 +559,8 @@ impl ClobState {
             out.push(ApplyOutput::Fill {
                 taker_order_id: taker_id,
                 maker_order_id: f.maker_order_id,
+                taker_subaccount: 0,
+                maker_subaccount: 0,
                 market: market.clone(),
                 price: f.price,
                 quantity: f.quantity,

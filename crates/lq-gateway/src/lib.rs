@@ -1,19 +1,35 @@
-//! Cryptographic order-signing gateway.
+//! `lq-gateway`: cryptographic order signing **and** the signed-order edge.
 //!
-//! This crate is deliberately small: it holds signing material behind
-//! [`zeroize::ZeroizeOnDrop`] and exposes the two authentication schemes the
-//! supported live venues use:
+//! Two related responsibilities:
 //!
-//! - **Ed25519** request signatures (Binance / Bybit API-key style).
-//! - **HMAC-SHA256 → Base64** prehash signatures (OKX V5 and the Bybit V5
-//!   REST/WebSocket login flow).
+//! - [`signer`] loads venue signing material (Ed25519/HMAC) for CEX adapters.
+//!   Secrets are zeroized on drop and redacted from `Debug`.
+//! - [`order`] and [`gateway`] implement the client-facing order ingress:
+//!   Ed25519-signed commands, canonical payloads, timestamp windows, per-client
+//!   rate limits, replay protection, schema validation and sequencer handoff.
 //!
-//! Keys are loaded **only** from the process environment. No key is ever
-//! serialized, logged, or included in a `Debug` rendering: the `Debug` impls in
-//! this crate print `<redacted>` in place of every secret.
+//! The state machine (`lq-perps`) remains the authority on margin and risk;
+//! the gateway only guarantees that what enters the ordered log is
+//! authenticated, well-formed and fresh.
 
+pub mod gateway;
+pub mod limits;
+pub mod order;
+pub mod server;
 pub mod signer;
 
+pub use gateway::{
+    AdmittedCommand, CommandSink, GatewayConfig, GatewayError, GatewayReceipt, GatewayStats,
+    KeyRegistry, OrderGateway,
+};
+pub use limits::{NonceTracker, RateLimitConfig, RateLimiter};
+pub use order::{
+    verifying_key_from_base64, verifying_key_from_hex, AuthProof, GatewayCommand, SignatureError,
+    SignedCommand,
+};
+pub use server::{
+    build_router, build_router_with_sink, GatewayServer, StatusResponse, SubmitResponse,
+};
 pub use signer::{CredentialError, OrderSigner};
 
 /// Environment variable carrying the shared HMAC secret.

@@ -15,7 +15,7 @@ pub mod redis_sink;
 pub mod sink;
 pub mod store;
 
-pub use postgres::PostgresStore;
+pub use postgres::{PostgresStore, SolanaAttemptOutcome};
 pub use redis::RedisHotState;
 pub use redis_sink::RedisHotStateSink;
 pub use sink::PersistenceSink;

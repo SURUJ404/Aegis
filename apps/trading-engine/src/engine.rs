@@ -12,6 +12,10 @@ use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
 use lq_api::ApiState;
+use lq_api::{
+    SolanaSwapAction, SolanaSwapCommand, SolanaSwapError, SolanaSwapQuote, SolanaSwapReceipt,
+    SolanaSwapReply, SolanaSwapSide,
+};
 use lq_core::bus::EventBus;
 use lq_core::config::{EngineConfig, Mode};
 use lq_core::event::{ControlEvent, ExecutionEvent, FeedStatus, MarketEvent};
@@ -25,14 +29,19 @@ use lq_market_data::adapters::{binance, bybit, okx};
 use lq_market_data::ws_client::{run_ws, WsConfig};
 use lq_orderbook::analytics::{AnalyticsConfig, MarketStateEngine};
 use lq_orderbook::engine::BookStore;
-use lq_persistence::{PersistenceSink, PostgresStore, RedisHotStateSink};
+use lq_persistence::{PersistenceSink, PostgresStore, RedisHotStateSink, SolanaAttemptOutcome};
 use lq_risk::{RiskDecision, RiskEngine};
 use lq_sequencer::{EntryPayload, FillCmd, FillLiquidity, LogEntry, MarketId, PlaceOrderCmd, Wal};
 use lq_simulator::{SimulatedFeed, SyntheticDataConfig};
+use lq_solana_execution::{
+    InventoryRebalanceConfig, ManualSwapConfig, OrderIntent, SolanaExecError,
+    SolanaInventoryRebalancer, SolanaLiveExecutor, USDC_MINT, WSOL_MINT,
+};
 use lq_solana_mempool::{run_transaction_feed, SolanaGeyserConfig, SolanaMempool};
+use lq_solana_types::{SolanaMarketId, SolanaProgram};
 use lq_strategy::{MarketMakingStrategy, StrategyEngine};
 use lq_telemetry::{Metrics, MetricsServer};
-use lq_types::{Exchange, OrderStatus, OrderType, Symbol, TimestampMs};
+use lq_types::{Exchange, OrderStatus, OrderType, Side, Symbol, TimestampMs};
 use rust_decimal_macros::dec;
 
 /// Append-only sequencer log writer backing `GET /api/v1/log`.
@@ -139,9 +148,45 @@ fn wal_append_exec(wal: &mut Option<WalWriter>, event: &ExecutionEvent, state: &
 
 /// Entry point: build every component and run the event loop.
 pub async fn run(cfg: EngineConfig) -> anyhow::Result<()> {
+    let rebalancer_config = InventoryRebalanceConfig::from_env()?;
+    let manual_swap_config = ManualSwapConfig::from_env()?;
+    let live_solana_enabled = rebalancer_config.is_some() || manual_swap_config.is_some();
     if cfg.mode == Mode::Live {
-        anyhow::bail!("live execution is not implemented in this build; set mode = \"paper\"");
+        if !live_solana_enabled {
+            anyhow::bail!("live mode requires an explicitly enabled Solana live execution path");
+        }
+        if cfg.venues.iter().any(|venue| venue.is_live()) {
+            anyhow::bail!(
+                "live CEX venues are not enabled; configure only paper/simulated venues for Solana live mode"
+            );
+        }
+        if !cfg
+            .api
+            .token
+            .as_deref()
+            .is_some_and(|token| !token.trim().is_empty())
+        {
+            anyhow::bail!("live mode requires API_TOKEN or LQ_API_TOKEN");
+        }
+        if !cfg.persistence.enabled {
+            anyhow::bail!("live mode requires LQ_PERSISTENCE_ENABLED=true");
+        }
+    } else if live_solana_enabled {
+        anyhow::bail!("Solana live execution requires mode = \"live\"");
     }
+    let solana_executor = if live_solana_enabled {
+        Some(Arc::new(SolanaLiveExecutor::from_env()?))
+    } else {
+        None
+    };
+    let solana_rebalancer = rebalancer_config.map(|config| {
+        let executor = solana_executor
+            .as_ref()
+            .expect("an enabled rebalancer always has a live executor");
+        Arc::new(SolanaInventoryRebalancer::new(Arc::clone(executor), config))
+    });
+    let (solana_swap_tx, mut solana_swap_rx) = tokio::sync::mpsc::channel(8);
+    let live_execution_lock = Arc::new(tokio::sync::Mutex::new(()));
 
     let bus = Arc::new(EventBus::new());
     let state = EngineState::new();
@@ -187,11 +232,13 @@ pub async fn run(cfg: EngineConfig) -> anyhow::Result<()> {
                 true,
             ));
             venues.insert(venue, paper);
-            strategies.register(Box::new(MarketMakingStrategy::new(
-                symbol.clone(),
-                venue,
-                cfg.strategy.market_making.clone(),
-            )));
+            if cfg.mode != Mode::Live {
+                strategies.register(Box::new(MarketMakingStrategy::new(
+                    symbol.clone(),
+                    venue,
+                    cfg.strategy.market_making.clone(),
+                )));
+            }
         }
     }
 
@@ -233,6 +280,9 @@ pub async fn run(cfg: EngineConfig) -> anyhow::Result<()> {
             .with_wal(&wal_path)
             .with_metrics(Arc::clone(&metrics))
             .with_solana_mempool(solana_mempool);
+        if manual_swap_config.is_some() {
+            api = api.with_solana_swaps(solana_swap_tx.clone());
+        }
         let web_dir = PathBuf::from(&cfg.api.web_dir);
         if cfg.api.web_dir.is_empty() {
             tracing::info!("dashboard: static serving disabled (api.web_dir empty)");
@@ -371,16 +421,25 @@ pub async fn run(cfg: EngineConfig) -> anyhow::Result<()> {
     }
 
     // Optional durability layer.
+    let mut daily_budget_store = None;
     if cfg.persistence.enabled {
         match PostgresStore::connect(&cfg.persistence.postgres_url).await {
             Ok(store) => {
-                if let Err(e) = store.migrate().await {
-                    tracing::warn!(err = %e, "persistence migration failed");
+                if let Err(error) = store.migrate().await {
+                    if live_solana_enabled {
+                        return Err(error.into());
+                    }
+                    tracing::warn!(err = %error, "persistence migration failed");
+                } else if live_solana_enabled {
+                    daily_budget_store = Some(store.clone());
                 }
                 let _sink = PersistenceSink::spawn(Arc::clone(&bus), Arc::new(store));
-                tracing::info!("persistence enabled");
+                tracing::info!("postgres persistence enabled");
             }
-            Err(e) => tracing::warn!(err = %e, "postgres unavailable; persistence disabled"),
+            Err(error) if live_solana_enabled => return Err(error.into()),
+            Err(error) => {
+                tracing::warn!(err = %error, "postgres unavailable; persistence disabled")
+            }
         }
 
         match RedisHotStateSink::spawn(Arc::clone(&bus), &cfg.persistence.redis_url).await {
@@ -391,6 +450,23 @@ pub async fn run(cfg: EngineConfig) -> anyhow::Result<()> {
             Err(e) => tracing::warn!(err = %e, "redis unavailable; hot state disabled"),
         }
     }
+    if live_solana_enabled && daily_budget_store.is_none() {
+        anyhow::bail!("Solana live execution requires a migrated PostgreSQL risk-budget store");
+    }
+    if let Some(store) = daily_budget_store.as_ref() {
+        if store.has_unresolved_solana_execution_attempts().await? {
+            anyhow::bail!(
+                "unresolved Solana execution attempt exists in PostgreSQL; reconcile it before starting live execution"
+            );
+        }
+    }
+
+    let rebalance_interval = solana_rebalancer
+        .as_ref()
+        .map(|rebalancer| rebalancer.config().interval)
+        .unwrap_or(Duration::from_secs(3_600));
+    let mut rebalance_tick = tokio::time::interval(rebalance_interval);
+    rebalance_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     tracing::info!(symbols = ?cfg.symbols, venues = ?cfg.venues, "trading engine started");
 
@@ -421,10 +497,28 @@ pub async fn run(cfg: EngineConfig) -> anyhow::Result<()> {
             Some(event) = ctrl_sub.recv() => {
                 match event {
                     ControlEvent::Start => {
-                        strategies.start_all();
-                        state.set_strategy_running(true);
-                        running = true;
-                        tracing::info!("strategies started");
+                        let unresolved_attempt = match daily_budget_store.as_ref() {
+                            Some(store) => match store.has_unresolved_solana_execution_attempts().await {
+                                Ok(unresolved) => unresolved,
+                                Err(error) => {
+                                    tracing::error!(%error, "could not verify unresolved Solana attempts");
+                                    true
+                                }
+                            },
+                            None => false,
+                        };
+                        if risk.is_halted() || unresolved_attempt {
+                            tracing::warn!(
+                                kill_switch_engaged = risk.is_halted(),
+                                unresolved_solana_attempt = unresolved_attempt,
+                                "start ignored while execution is halted or unreconciled"
+                            );
+                        } else {
+                            strategies.start_all();
+                            state.set_strategy_running(true);
+                            running = true;
+                            tracing::info!("strategies started");
+                        }
                     }
                     ControlEvent::Stop => {
                         strategies.stop_all();
@@ -443,11 +537,510 @@ pub async fn run(cfg: EngineConfig) -> anyhow::Result<()> {
                     ControlEvent::KillSwitch { reason } => {
                         risk.set_kill_switch(true, reason);
                         sync_risk_state(&state, &risk);
+                        strategies.stop_all();
+                        state.set_strategy_running(false);
+                        running = false;
+                        for ven in venues.iter() {
+                            if let Err(error) = ven.cancel_all(None).await {
+                                tracing::error!(%error, venue = %ven.venue(), "cancel all failed during kill switch");
+                            }
+                        }
                         tracing::error!("kill switch engaged");
                     }
                 }
             }
+            Some(command) = solana_swap_rx.recv(), if manual_swap_config.is_some() => {
+                let Some(executor) = solana_executor.as_ref().map(Arc::clone) else {
+                    let _ = command.reply.send(Err(SolanaSwapError::NotConfigured));
+                    continue;
+                };
+                let Some(config) = manual_swap_config.as_ref() else {
+                    let _ = command.reply.send(Err(SolanaSwapError::NotConfigured));
+                    continue;
+                };
+                let context = ManualSolanaSwapContext {
+                    executor,
+                    config: config.clone(),
+                    store: daily_budget_store.clone(),
+                    state: state.clone(),
+                    risk: Arc::clone(&risk),
+                    bus: Arc::clone(&bus),
+                    execution_lock: Arc::clone(&live_execution_lock),
+                };
+                tokio::spawn(async move {
+                    let SolanaSwapCommand {
+                        action,
+                        side,
+                        amount,
+                        minimum_output_amount,
+                        reply,
+                    } = command;
+                    let result = handle_manual_solana_swap(
+                        action,
+                        side,
+                        &amount,
+                        minimum_output_amount.as_deref(),
+                        context,
+                    )
+                    .await;
+                    if reply.send(result).is_err() {
+                        tracing::debug!("manual Solana swap response receiver closed");
+                    }
+                });
+            }
+            _ = rebalance_tick.tick(), if running && !risk.is_halted() && solana_rebalancer.is_some() => {
+                let _execution_guard = live_execution_lock.lock().await;
+                let rebalancer = solana_rebalancer.as_ref().expect("select guard checks rebalancer");
+                let store = daily_budget_store.as_ref().expect("live mode requires persistence");
+                let max_daily = rebalancer.config().max_daily_trade_usdc_micro;
+                let mut halt_reason = None;
+                let attempt = async {
+                    let remaining = store.solana_daily_budget_remaining(max_daily).await?;
+                    let Some(plan) = rebalancer.plan(remaining).await? else {
+                        return Ok(());
+                    };
+                    let reserved = store
+                        .reserve_solana_daily_budget(
+                            plan.order_id,
+                            plan.notional_usdc_micro,
+                            max_daily,
+                        )
+                        .await?;
+                    if !reserved {
+                        return Ok(());
+                    }
+                    let submit_store = store.clone();
+                    let execution = rebalancer
+                        .execute_plan_with_submit_hook(&plan, &bus, move |order_id, signature| {
+                            let store = submit_store.clone();
+                            let signature = signature.to_owned();
+                            async move {
+                                store
+                                    .record_solana_execution_signature(order_id, &signature)
+                                    .await
+                                    .map_err(|error| error.to_string())
+                            }
+                        })
+                        .await;
+                    match execution {
+                        Ok(()) => {
+                            if let Err(error) = store
+                                .mark_solana_execution_attempt(
+                                    plan.order_id,
+                                    SolanaAttemptOutcome::Succeeded,
+                                    None,
+                                )
+                                .await
+                            {
+                                halt_reason = Some(
+                                    "Solana execution state could not be persisted; reconciliation required",
+                                );
+                                return Err(anyhow::Error::new(error));
+                            }
+                        }
+                        Err(error) => {
+                            let (outcome, signature) = match &error {
+                                SolanaExecError::OutcomeUnknown { signature, .. } => {
+                                    halt_reason = Some(
+                                        "Solana swap outcome unknown; manual reconciliation required",
+                                    );
+                                    (SolanaAttemptOutcome::Unknown, Some(signature.as_str()))
+                                }
+                                _ => (SolanaAttemptOutcome::Rejected, None),
+                            };
+                            if let Err(persist_error) = store
+                                .mark_solana_execution_attempt(plan.order_id, outcome, signature)
+                                .await
+                            {
+                                tracing::error!(
+                                    %persist_error,
+                                    order_id = %plan.order_id,
+                                    "could not persist Solana execution outcome"
+                                );
+                                halt_reason = Some(
+                                    "Solana execution state could not be persisted; reconciliation required",
+                                );
+                            }
+                            return Err(anyhow::Error::new(error));
+                        }
+                    }
+                    Ok::<(), anyhow::Error>(())
+                }
+                .await;
+                if let Some(reason) = halt_reason {
+                    risk.set_kill_switch(true, reason);
+                    sync_risk_state(&state, &risk);
+                    strategies.stop_all();
+                    state.set_strategy_running(false);
+                    running = false;
+                    tracing::error!(reason, "Solana live rebalancer halted");
+                }
+                if let Err(error) = attempt {
+                    tracing::error!(%error, "Solana inventory rebalance failed");
+                }
+            }
         }
+    }
+}
+
+struct ManualSolanaSwapContext {
+    executor: Arc<SolanaLiveExecutor>,
+    config: ManualSwapConfig,
+    store: Option<PostgresStore>,
+    state: EngineState,
+    risk: Arc<RiskEngine>,
+    bus: Arc<EventBus>,
+    execution_lock: Arc<tokio::sync::Mutex<()>>,
+}
+
+async fn handle_manual_solana_swap(
+    action: SolanaSwapAction,
+    side: SolanaSwapSide,
+    amount: &str,
+    expected_minimum_output: Option<&str>,
+    context: ManualSolanaSwapContext,
+) -> Result<SolanaSwapReply, SolanaSwapError> {
+    let ManualSolanaSwapContext {
+        executor,
+        config,
+        store,
+        state,
+        risk,
+        bus,
+        execution_lock,
+    } = context;
+    let config = &config;
+    let store = store.as_ref();
+    let _execution_guard = if matches!(action, SolanaSwapAction::Execute) {
+        Some(execution_lock.lock().await)
+    } else {
+        None
+    };
+
+    if matches!(action, SolanaSwapAction::Execute) {
+        if !state.is_strategy_running() {
+            return Err(SolanaSwapError::EngineNotRunning);
+        }
+        if risk.is_halted() {
+            return Err(SolanaSwapError::KillSwitchEngaged);
+        }
+        let store = store.ok_or(SolanaSwapError::NotConfigured)?;
+        if store
+            .has_unresolved_solana_execution_attempts()
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, "could not check unresolved manual Solana attempts");
+                SolanaSwapError::ExecutionFailed
+            })?
+        {
+            return Err(SolanaSwapError::ReconciliationRequired);
+        }
+    }
+
+    let (input_mint, output_mint, input_token, output_token, input_decimals, output_decimals) =
+        match side {
+            SolanaSwapSide::Buy => (USDC_MINT, WSOL_MINT, "USDC", "SOL", 6, 9),
+            SolanaSwapSide::Sell => (WSOL_MINT, USDC_MINT, "SOL", "USDC", 9, 6),
+        };
+    let input_amount = parse_token_units(amount, input_decimals)?;
+    let output_amount = executor
+        .quote_output(input_mint, output_mint, input_amount)
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "manual Jupiter quote failed");
+            SolanaSwapError::ExecutionFailed
+        })?;
+    let notional_usdc_micro = match side {
+        SolanaSwapSide::Buy => input_amount,
+        SolanaSwapSide::Sell => output_amount,
+    };
+    if notional_usdc_micro == 0 {
+        return Err(SolanaSwapError::InvalidAmount);
+    }
+    if notional_usdc_micro > config.max_trade_usdc_micro {
+        return Err(SolanaSwapError::TradeLimitExceeded);
+    }
+    let slippage_bps = config.slippage_bps;
+    let minimum_output = minimum_output_amount(output_amount, slippage_bps);
+    if minimum_output == 0 {
+        return Err(SolanaSwapError::InvalidAmount);
+    }
+
+    if matches!(action, SolanaSwapAction::Quote) {
+        return Ok(SolanaSwapReply::Quote(SolanaSwapQuote {
+            side,
+            input_token,
+            output_token,
+            input_amount: format_token_units(input_amount, input_decimals),
+            output_amount: format_token_units(output_amount, output_decimals),
+            minimum_output_amount: format_token_units(minimum_output, output_decimals),
+            minimum_output_base_units: minimum_output.to_string(),
+            slippage_bps,
+            quoted_at_ms: TimestampMs::now().as_u64(),
+        }));
+    }
+
+    if !state.is_strategy_running() {
+        return Err(SolanaSwapError::EngineNotRunning);
+    }
+    if risk.is_halted() {
+        return Err(SolanaSwapError::KillSwitchEngaged);
+    }
+    let expected_minimum_output = expected_minimum_output
+        .ok_or(SolanaSwapError::InvalidAmount)?
+        .parse::<u64>()
+        .ok()
+        .filter(|value| *value > 0)
+        .ok_or(SolanaSwapError::InvalidAmount)?;
+    if output_amount < expected_minimum_output {
+        return Err(SolanaSwapError::QuoteExpired);
+    }
+
+    let wallet_balance = match side {
+        SolanaSwapSide::Buy => executor.token_balance(USDC_MINT).await,
+        SolanaSwapSide::Sell => executor.sol_balance_lamports().await,
+    }
+    .map_err(|error| {
+        tracing::warn!(%error, "could not validate manual Jupiter swap balance");
+        SolanaSwapError::ExecutionFailed
+    })?;
+    let spendable_balance = if side == SolanaSwapSide::Sell {
+        wallet_balance.saturating_sub(config.min_sol_reserve_lamports)
+    } else {
+        wallet_balance
+    };
+    if input_amount > spendable_balance {
+        return Err(SolanaSwapError::InsufficientBalance);
+    }
+
+    let store = store.ok_or(SolanaSwapError::NotConfigured)?;
+    let remaining_budget = store
+        .solana_daily_budget_remaining(config.max_daily_trade_usdc_micro)
+        .await
+        .map_err(|error| {
+            tracing::error!(%error, "could not read manual Solana daily risk budget");
+            SolanaSwapError::ExecutionFailed
+        })?;
+    if notional_usdc_micro > remaining_budget {
+        return Err(SolanaSwapError::DailyBudgetExceeded);
+    }
+
+    let order_id = uuid::Uuid::new_v4();
+    let reserved = match store
+        .reserve_solana_daily_budget(
+            order_id,
+            notional_usdc_micro,
+            config.max_daily_trade_usdc_micro,
+        )
+        .await
+    {
+        Ok(reserved) => reserved,
+        Err(error) => {
+            tracing::error!(%error, "could not reserve manual Solana daily risk budget");
+            halt_for_solana_reconciliation(
+                &state,
+                &risk,
+                &bus,
+                "Solana budget reservation state is uncertain",
+            )
+            .await;
+            return Err(SolanaSwapError::ReconciliationRequired);
+        }
+    };
+    if !reserved {
+        return Err(SolanaSwapError::DailyBudgetExceeded);
+    }
+
+    let intent_minimum_output = minimum_output.max(expected_minimum_output);
+    let mut intent = OrderIntent::new(
+        SolanaMarketId::new(SolanaProgram::JupiterV6, "jupiter-swap-v2"),
+        match side {
+            SolanaSwapSide::Buy => Side::Bid,
+            SolanaSwapSide::Sell => Side::Ask,
+        },
+        input_mint,
+        output_mint,
+        input_amount,
+        intent_minimum_output,
+    )
+    .with_slippage_bps(u32::from(slippage_bps))
+    .with_ttl_secs(30);
+    intent.id = order_id;
+    intent.symbol = Symbol("SOL-USDC".into());
+    intent.strategy_name = "manual_jupiter_swap".into();
+    intent.created_at_ms = TimestampMs::now().as_u64();
+
+    let signed_signature = Arc::new(std::sync::Mutex::new(None::<String>));
+    let signature_for_hook = Arc::clone(&signed_signature);
+    let state_for_hook = state.clone();
+    let risk_for_hook = Arc::clone(&risk);
+    let store_for_hook = store.clone();
+    let execution = executor
+        .execute_with_submit_hook(&intent, &bus, move |order_id, signature| {
+            let signature = signature.to_owned();
+            async move {
+                if !state_for_hook.is_strategy_running() || risk_for_hook.is_halted() {
+                    return Err("engine stopped or kill switch engaged before submission".into());
+                }
+                store_for_hook
+                    .record_solana_execution_signature(order_id, &signature)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                *signature_for_hook
+                    .lock()
+                    .map_err(|_| "manual swap signature lock poisoned".to_owned())? =
+                    Some(signature);
+                Ok(())
+            }
+        })
+        .await;
+
+    match execution {
+        Ok(result) => {
+            if let Err(error) = store
+                .mark_solana_execution_attempt(
+                    order_id,
+                    SolanaAttemptOutcome::Succeeded,
+                    Some(&result.signature),
+                )
+                .await
+            {
+                tracing::error!(%error, order_id = %order_id, "could not persist successful manual Solana swap");
+                halt_for_solana_reconciliation(
+                    &state,
+                    &risk,
+                    &bus,
+                    "successful Solana swap could not be persisted",
+                )
+                .await;
+                return Err(SolanaSwapError::UnknownOutcome(result.signature));
+            }
+            Ok(SolanaSwapReply::Executed(SolanaSwapReceipt {
+                signature: result.signature,
+                confirmed: result.confirmed,
+                input_amount: format_token_units(result.total_input_amount, input_decimals),
+                output_amount: format_token_units(result.total_output_amount, output_decimals),
+                network_fee_lamports: result.network_fee_lamports.to_string(),
+            }))
+        }
+        Err(error) => {
+            let unknown_signature = match &error {
+                SolanaExecError::OutcomeUnknown { signature, .. } => Some(signature.clone()),
+                _ => None,
+            };
+            let outcome = if unknown_signature.is_some() {
+                SolanaAttemptOutcome::Unknown
+            } else {
+                SolanaAttemptOutcome::Rejected
+            };
+            let stored_signature = match signed_signature.lock() {
+                Ok(signature) => signature.clone(),
+                Err(_) => {
+                    tracing::error!(order_id = %order_id, "manual swap signature lock poisoned");
+                    None
+                }
+            };
+            let signature = unknown_signature.clone().or(stored_signature);
+            if let Err(persist_error) = store
+                .mark_solana_execution_attempt(order_id, outcome, signature.as_deref())
+                .await
+            {
+                tracing::error!(%persist_error, order_id = %order_id, "could not persist failed manual Solana swap");
+                halt_for_solana_reconciliation(
+                    &state,
+                    &risk,
+                    &bus,
+                    "manual Solana execution state could not be persisted",
+                )
+                .await;
+                return Err(signature
+                    .map(SolanaSwapError::UnknownOutcome)
+                    .unwrap_or(SolanaSwapError::ReconciliationRequired));
+            }
+            if let Some(signature) = unknown_signature {
+                halt_for_solana_reconciliation(
+                    &state,
+                    &risk,
+                    &bus,
+                    "manual Solana swap outcome is unknown",
+                )
+                .await;
+                return Err(SolanaSwapError::UnknownOutcome(signature));
+            }
+            tracing::warn!(%error, order_id = %order_id, "manual Jupiter swap rejected");
+            Err(SolanaSwapError::ExecutionFailed)
+        }
+    }
+}
+
+fn parse_token_units(amount: &str, decimals: u32) -> Result<u64, SolanaSwapError> {
+    let amount = amount.trim();
+    let mut parts = amount.split('.');
+    let whole = parts.next().ok_or(SolanaSwapError::InvalidAmount)?;
+    let fraction = parts.next().unwrap_or("");
+    if parts.next().is_some()
+        || whole.is_empty()
+        || !whole.bytes().all(|byte| byte.is_ascii_digit())
+        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+        || fraction.len() > decimals as usize
+    {
+        return Err(SolanaSwapError::InvalidAmount);
+    }
+    let scale = 10u64.pow(decimals);
+    let whole = whole
+        .parse::<u64>()
+        .map_err(|_| SolanaSwapError::InvalidAmount)?;
+    let fractional = if fraction.is_empty() {
+        0
+    } else {
+        let padded = format!("{fraction:0<width$}", width = decimals as usize);
+        padded
+            .parse::<u64>()
+            .map_err(|_| SolanaSwapError::InvalidAmount)?
+    };
+    let units = whole
+        .checked_mul(scale)
+        .and_then(|whole| whole.checked_add(fractional))
+        .filter(|units| *units > 0)
+        .ok_or(SolanaSwapError::InvalidAmount)?;
+    Ok(units)
+}
+
+fn format_token_units(amount: u64, decimals: u32) -> String {
+    let scale = 10u64.pow(decimals);
+    let whole = amount / scale;
+    let fractional = amount % scale;
+    if fractional == 0 {
+        return whole.to_string();
+    }
+    let fractional = format!("{fractional:0width$}", width = decimals as usize);
+    format!("{whole}.{}", fractional.trim_end_matches('0'))
+}
+
+fn minimum_output_amount(quoted_output: u64, slippage_bps: u16) -> u64 {
+    (u128::from(quoted_output) * u128::from(10_000u16.saturating_sub(slippage_bps)) / 10_000) as u64
+}
+
+async fn halt_for_solana_reconciliation(
+    state: &EngineState,
+    risk: &RiskEngine,
+    bus: &EventBus,
+    reason: &'static str,
+) {
+    risk.set_kill_switch(true, reason);
+    state.set_strategy_running(false);
+    sync_risk_state(state, risk);
+    let result = bus
+        .control()
+        .publish_blocking(ControlEvent::KillSwitch {
+            reason: reason.into(),
+        })
+        .await;
+    if !result.is_ok() {
+        tracing::error!(
+            ?result,
+            "could not publish Solana reconciliation kill switch"
+        );
     }
 }
 
@@ -779,5 +1372,27 @@ async fn sweep_working_orders(
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manual_swap_amounts_are_exact_and_precision_bounded() {
+        assert_eq!(parse_token_units("10.000001", 6).unwrap(), 10_000_001);
+        assert_eq!(parse_token_units("0.000000001", 9).unwrap(), 1);
+        assert_eq!(format_token_units(10_000_001, 6), "10.000001");
+        assert_eq!(format_token_units(1_000_000_000, 9), "1");
+        assert!(parse_token_units("0", 6).is_err());
+        assert!(parse_token_units("1.0000001", 6).is_err());
+        assert!(parse_token_units("1e2", 6).is_err());
+        assert!(parse_token_units("18446744073709551616", 6).is_err());
+    }
+
+    #[test]
+    fn manual_swap_minimum_output_applies_configured_slippage() {
+        assert_eq!(minimum_output_amount(1_000_000, 50), 995_000);
     }
 }

@@ -30,6 +30,7 @@ impl Default for SolanaMempool {
 struct MempoolState {
     configured: bool,
     connected: bool,
+    token_configured: bool,
     status: FeedStatus,
     latest_slot: Option<u64>,
     observed_count: u64,
@@ -77,24 +78,36 @@ impl std::fmt::Debug for SolanaGeyserConfig {
 
 impl SolanaGeyserConfig {
     pub fn from_env() -> anyhow::Result<Option<Self>> {
-        let endpoint = nonempty_env("AEGIS_SOLANA_GEYSER_ENDPOINT");
-        let token = nonempty_env("AEGIS_SOLANA_GEYSER_TOKEN");
-        let program_filters: Vec<String> = nonempty_env("AEGIS_SOLANA_GEYSER_PROGRAM_FILTERS")
-            .map(|value| {
-                value
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let endpoint = preferred_env(
+            nonempty_env("AEGIS_SOLANA_GEYSER_ENDPOINT"),
+            nonempty_env("GEYSER_ENDPOINT"),
+        );
+        let token = preferred_env(
+            nonempty_env("AEGIS_SOLANA_GEYSER_TOKEN"),
+            nonempty_env("GEYSER_X_TOKEN"),
+        );
+        let filters = nonempty_env("AEGIS_SOLANA_GEYSER_PROGRAM_FILTERS");
+        Self::from_values(endpoint, token, filters.as_deref())
+    }
 
+    fn from_values(
+        endpoint: Option<String>,
+        token: Option<String>,
+        filters: Option<&str>,
+    ) -> anyhow::Result<Option<Self>> {
+        let program_filters: Vec<String> = filters
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .collect();
         if endpoint.is_none() && token.is_none() && program_filters.is_empty() {
             return Ok(None);
         }
         let endpoint =
             endpoint.ok_or_else(|| anyhow::anyhow!("AEGIS_SOLANA_GEYSER_ENDPOINT is required"))?;
+        validate_endpoint(&endpoint)?;
         for program in &program_filters {
             validate_pubkey("AEGIS_SOLANA_GEYSER_PROGRAM_FILTERS", program)?;
         }
@@ -107,7 +120,34 @@ impl SolanaGeyserConfig {
 }
 
 fn nonempty_env(name: &str) -> Option<String> {
-    env::var(name).ok().filter(|value| !value.trim().is_empty())
+    env::var(name)
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+fn preferred_env(primary: Option<String>, alias: Option<String>) -> Option<String> {
+    primary.or(alias)
+}
+
+fn validate_endpoint(endpoint: &str) -> anyhow::Result<()> {
+    let (scheme, remainder) = endpoint
+        .split_once("://")
+        .ok_or_else(|| anyhow::anyhow!("AEGIS_SOLANA_GEYSER_ENDPOINT must be an HTTP(S) URL"))?;
+    anyhow::ensure!(
+        matches!(scheme, "http" | "https"),
+        "AEGIS_SOLANA_GEYSER_ENDPOINT must use http or https"
+    );
+    let authority = remainder.split('/').next().unwrap_or_default();
+    anyhow::ensure!(
+        !authority.is_empty() && !authority.contains('@'),
+        "AEGIS_SOLANA_GEYSER_ENDPOINT must include a host and must not embed credentials"
+    );
+    anyhow::ensure!(
+        !remainder.contains('?') && !remainder.contains('#'),
+        "AEGIS_SOLANA_GEYSER_ENDPOINT must not contain query parameters or fragments; use AEGIS_SOLANA_GEYSER_TOKEN"
+    );
+    Ok(())
 }
 
 fn validate_pubkey(name: &str, value: &str) -> anyhow::Result<()> {
@@ -125,6 +165,7 @@ fn validate_pubkey(name: &str, value: &str) -> anyhow::Result<()> {
 pub struct MempoolSnapshot {
     pub configured: bool,
     pub connected: bool,
+    pub token_configured: bool,
     pub status: String,
     pub source: &'static str,
     pub commitment: &'static str,
@@ -158,6 +199,7 @@ impl SolanaMempool {
     pub fn configure(&self, config: &SolanaGeyserConfig) {
         let mut state = self.inner.write();
         state.configured = true;
+        state.token_configured = config.token.is_some();
         state.program_filters.clone_from(&config.program_filters);
         state.status = FeedStatus::Connecting;
     }
@@ -200,6 +242,7 @@ impl SolanaMempool {
         MempoolSnapshot {
             configured: state.configured,
             connected: state.connected,
+            token_configured: state.token_configured,
             status: state.status.as_str().to_owned(),
             source: "Yellowstone Geyser processed transaction stream",
             commitment:
@@ -246,7 +289,7 @@ mod tests {
 
         mempool.configure(&SolanaGeyserConfig {
             endpoint: "https://geyser.invalid".to_owned(),
-            token: None,
+            token: Some("test-token".to_owned()),
             program_filters: Vec::new(),
         });
         mempool.set_feed_state(true, None);
@@ -254,6 +297,7 @@ mod tests {
         let snapshot = mempool.snapshot();
 
         assert_eq!(snapshot.status, "live");
+        assert!(snapshot.token_configured);
         assert_eq!(
             snapshot.commitment,
             "processed; observed after validator processing, not a global pending mempool"
@@ -274,5 +318,48 @@ mod tests {
         assert_eq!(snapshot.transactions.len(), 1);
         assert_eq!(snapshot.observed_count, 1);
         assert_eq!(snapshot.latest_slot, Some(43));
+    }
+
+    #[test]
+    fn geyser_config_requires_a_safe_endpoint_and_valid_filters() {
+        assert!(SolanaGeyserConfig::from_values(None, None, None)
+            .unwrap()
+            .is_none());
+        assert!(SolanaGeyserConfig::from_values(
+            Some("https://grpc.example.com".to_owned()),
+            Some("secret".to_owned()),
+            Some("11111111111111111111111111111111")
+        )
+        .is_ok());
+        assert!(SolanaGeyserConfig::from_values(
+            Some("https://grpc.example.com?token=secret".to_owned()),
+            None,
+            None
+        )
+        .is_err());
+        assert!(SolanaGeyserConfig::from_values(
+            Some("ftp://grpc.example.com".to_owned()),
+            None,
+            None
+        )
+        .is_err());
+        assert!(SolanaGeyserConfig::from_values(
+            Some("https://grpc.example.com".to_owned()),
+            None,
+            Some("not-a-public-key")
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn canonical_geyser_environment_values_take_precedence_over_aliases() {
+        assert_eq!(
+            preferred_env(Some("canonical".to_owned()), Some("alias".to_owned())).as_deref(),
+            Some("canonical")
+        );
+        assert_eq!(
+            preferred_env(None, Some("alias".to_owned())).as_deref(),
+            Some("alias")
+        );
     }
 }

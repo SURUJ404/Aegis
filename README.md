@@ -1,6 +1,6 @@
 # Aegis
 
-A multi-venue crypto liquidity engine written in Rust. Aegis is a local order book, market data pipeline, strategy engine, risk gate, and execution layer designed for deterministic backtesting and paper trading. Live trading is not yet implemented.
+A multi-venue crypto liquidity engine written in Rust. Aegis is a local order book, market data pipeline, strategy engine, risk gate, and execution layer designed for deterministic backtesting and paper trading. A gated Jupiter SOL/USDC live execution path is available but remains disabled by default and has not been validated with a mainnet transaction.
 
 <p align="center">
   <a href="https://youtu.be/d5GNK2ZURvE">
@@ -22,7 +22,7 @@ Aegis addresses this with a pipeline architecture where each stage is a separate
 ## Shipping phase: Beta
 
 Aegis is shipping as a beta for evaluation through paper trading and
-backtesting. Live trading remains disabled.
+backtesting. The limited Jupiter live path is opt-in and not mainnet-verified.
 
 Features marked **[IMPLEMENTED]** are working and tested. Features marked **[PLANNED]** are designed but not yet built.
 
@@ -40,6 +40,7 @@ Features marked **[IMPLEMENTED]** are working and tested. Features marked **[PLA
 | Synthetic market data generator | **[IMPLEMENTED]** |
 | Event bus (bounded, typed, DropNewest/Block policies) | **[IMPLEMENTED]** |
 | Control-plane API (Axum, auth, start/stop/kill) | **[IMPLEMENTED]** |
+| Authenticated manual Jupiter SOL/USDC quote-and-confirm UI/API | **[IMPLEMENTED]** (live-gated; mainnet transaction not verified) |
 | Persistence (Postgres, Redis hot state) | **[IMPLEMENTED]** |
 | Telemetry (tracing, Prometheus metrics, latency histograms) | **[IMPLEMENTED]** |
 | Web dashboard (React/Vite) | **[IMPLEMENTED]** |
@@ -49,14 +50,53 @@ Features marked **[IMPLEMENTED]** are working and tested. Features marked **[PLA
 | Perpetuals margin & liquidation (`lq-perps`) | **[IMPLEMENTED]** |
 | Multi-venue oracle with circuit breakers (`lq-oracle`) | **[IMPLEMENTED]** |
 | Signing primitives (Ed25519 and HMAC-SHA256) | **[IMPLEMENTED]** |
-| Raft replication | **[PLANNED]** |
-| Live trading mode | **[PLANNED]** |
-| Solana live order execution (Jupiter/Raydium) | **[PLANNED]** |
+| Signed-order gateway (client Ed25519 ingress, rate/nonce/replay limits, WS) | **[IMPLEMENTED]** |
+| Durable event stream + indexer (Kafka/Redpanda, REST/WS reads, lag metrics) | **[IMPLEMENTED]** (real-broker integration tests pending) |
+| Raft replication (3-node openraft, failover, hash divergence) | **[IMPLEMENTED]** |
+| External market-making client (`lq-mm-client`, signed Gateway ingress) | **[IMPLEMENTED]** (paper-only; decision-level backtest parity) |
+| Live CEX trading mode | **[PLANNED]** |
+| Solana Jupiter V2 SOL/USDC inventory rebalancer | **[IMPLEMENTED]** (explicit opt-in; mainnet transaction not verified) |
+| Manual Jupiter SOL/USDC quote-and-confirm swaps | **[IMPLEMENTED]** (separately gated; mainnet transaction not verified) |
+| Solana Raydium live order execution | **[PLANNED]** |
 
-Live trading is intentionally fail-closed: `trading-engine` refuses `mode =
-"live"` until venue authentication, order reconciliation, and replicated
-consensus are production-ready. The signing crate and live adapter work are
-not authorization to send real orders.
+### Delivery stage status
+
+In the project roadmap, the signed-order Gateway is Stage 5; Stage 6 is the
+indexer and event stream.
+
+| Stage | Scope | Status |
+|---|---|---|
+| 1-4 | Sequencer, CLOB, perps, and oracle | **Complete** |
+| 5 | Signed-order Gateway | **Complete (paper-only)** - Ed25519 client envelopes, edge validation/rate limits, REST + WS ingress, separate operator auth, sequencer admission |
+| 6 | Indexer and event stream | **Implemented; real-broker tests pending** - post-commit events to Kafka/Redpanda, checkpointed projection, REST/WS read API, dashboard lag chip; Docker was unavailable here so the env-gated Kafka/Postgres tests have not run green |
+| 7 | Raft replication | **Complete locally (paper-only)** - `lq-consensus` on openraft 0.9.26 with three `raft-node` processes: durable log/state, quorum commits, follower replication, leader failover, restart recovery, hash comparison and fail-closed divergence. The gateway is not yet wired to the cluster |
+| 8 | Strategy as an external client | **Complete (paper-only)** - `lq-mm-client` + `mm-client` submit Ed25519-signed quotes through the authenticated Gateway; stale/duplicate/rate/reconnect handling; real-HTTP E2E paper fills; decision-level backtest parity via recorded observations. No live venue adapter |
+
+The only live venue currently wired into `trading-engine` is Jupiter V2
+SOL/USDC, through both the automatic inventory rebalancer and the manual
+quote-and-confirm UI/API. It remains fail-closed unless
+`mode = "live"`, `AEGIS_SOLANA_LIVE_EXECUTION=true`, and
+an explicit action opt-in (`AEGIS_SOLANA_REBALANCE_ENABLED=true` for automatic
+rebalancing or `AEGIS_SOLANA_MANUAL_SWAPS_ENABLED=true` for manual swaps), a
+Jupiter API key and wallet key, an API token, and migrated PostgreSQL
+persistence are all present. Manual-only mode does not start automatic
+rebalancing. Trading begins only
+after an authenticated engine start; the daily and per-trade notional caps are
+reserved durably before submission. An uncertain swap result engages the kill
+switch and requires manual reconciliation. The automated path is not a
+production-readiness claim: do not enable it with funds until it has been
+independently reviewed and exercised on mainnet.
+
+The manual interface does not submit CEX orders. It is available only in the
+live-gated build, requires an authenticated API token and a started engine,
+reuses the durable per-trade/daily risk caps, and requires a fresh quote plus an
+explicit confirmation for each transaction.
+
+Each submitted rebalance has a durable PostgreSQL attempt record. If the
+process stops with an attempt still `pending` or `unknown`, live startup and
+subsequent starts are blocked. Verify the stored signature against Solana RPC
+and reconcile account positions before an operator marks that attempt
+`reconciled`; never clear an unresolved attempt simply to resume trading.
 
 ## Architecture
 
@@ -166,8 +206,10 @@ Three crates under `crates/solana/`:
 
 **`lq-solana-execution`** provides:
 - `OrderIntent` — transport-agnostic order description with slippage protection and TTL
-- Transaction building and submission
-- Reconciliation of on-chain fills against local order state
+- Jupiter Swap API v2 `/order` + `/execute` for bounded SOL/USDC swaps
+- Fee-payer-checked Ed25519 transaction signing and execution-amount fill events
+- SOL/USDC inventory rebalancing with explicit limits and a durable daily budget
+- Fail-closed halt on an unknown submission outcome; automatic Raydium execution is not implemented
 
 The separate **Solana Mempool** screen is a monitor-only Yellowstone Geyser
 transaction subscription. It displays processed signatures, slots, fees,
@@ -363,7 +405,19 @@ Every config field can be overridden by environment variable. Notable:
 | `AEGIS_CEX_SECRET_KEY` | CEX HMAC secret (placeholder; live mode remains disabled) |
 | `AEGIS_CEX_PASSPHRASE` | CEX API passphrase (placeholder; live mode remains disabled) |
 | `AEGIS_CEX_ED25519_KEY` | Optional Ed25519 signing seed (hex) |
-| `AEGIS_SOLANA_PRIVATE_KEY` | Solana wallet key (placeholder; live mode remains disabled) |
+| `AEGIS_SOLANA_LIVE_EXECUTION` | Must be `true` to opt into the gated Solana live executor (default `false`) |
+| `AEGIS_SOLANA_REBALANCE_ENABLED` | Must also be `true` to enable SOL/USDC automatic rebalancing (default `false`) |
+| `AEGIS_SOLANA_MANUAL_SWAPS_ENABLED` | Separately enables authenticated manual Jupiter swaps (default `false`; does not enable rebalancing) |
+| `AEGIS_SOLANA_JUPITER_API_KEY` | Jupiter Swap API v2 key |
+| `AEGIS_SOLANA_PRIVATE_KEY` | Solana wallet key (base58 keypair or 32/64-byte hex; keep secret) |
+| `AEGIS_SOLANA_TARGET_SOL_BPS` | Target SOL allocation in basis points (required for live mode) |
+| `AEGIS_SOLANA_REBALANCE_DEVIATION_BPS` | Minimum allocation deviation before trading (required for live mode) |
+| `AEGIS_SOLANA_MAX_TRADE_USDC_MICRO` | Per-trade notional cap in USDC micro-units |
+| `AEGIS_SOLANA_MAX_DAILY_TRADE_USDC_MICRO` | UTC-day notional cap in USDC micro-units |
+| `AEGIS_SOLANA_MIN_SOL_RESERVE_LAMPORTS` | Optional minimum SOL balance reserved for network fees |
+| `AEGIS_SOLANA_MAX_SLIPPAGE_BPS` | Maximum slippage in basis points (1-100) |
+| `AEGIS_SOLANA_REBALANCE_INTERVAL_SECS` | Rebalance polling interval (at least 30 seconds; default 60) |
+| `SOLANA_RPC_URL` | TLS mainnet RPC endpoint |
 | `AEGIS_SOLANA_GEYSER_ENDPOINT` | Yellowstone Geyser gRPC endpoint (optional feed) |
 | `AEGIS_SOLANA_GEYSER_TOKEN` | Optional Yellowstone provider token |
 | `AEGIS_SOLANA_GEYSER_PROGRAM_FILTERS` | Optional comma-separated base58 program IDs |

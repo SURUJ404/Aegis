@@ -13,6 +13,10 @@ pub enum StoreError {
     Serialize(#[from] serde_json::Error),
     #[error("store is not connected: {0}")]
     NotConnected(String),
+    #[error("Solana execution attempt {0} was not found")]
+    SolanaAttemptNotFound(uuid::Uuid),
+    #[error("Solana execution attempt {0} is not pending")]
+    SolanaAttemptStateConflict(uuid::Uuid),
 }
 
 /// Persist normalized market events (snapshots, deltas, trades, ticks).

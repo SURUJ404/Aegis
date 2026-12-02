@@ -15,6 +15,7 @@
 
 pub mod codec;
 pub mod entry;
+pub mod events;
 pub mod hash;
 pub mod raft;
 pub mod replay;
@@ -27,6 +28,10 @@ pub use codec::{decode_entry, encode_entry, CodecError};
 pub use entry::{
     EntryPayload, FillCmd, FillLiquidity, LogEntry, MarketId, MarketTickCmd, PlaceOrderCmd,
     StpPolicy,
+};
+pub use events::{
+    EventSink, IndexAdl, IndexEventEnvelope, IndexFill, IndexFunding, IndexLiquidation,
+    IndexOracle, IndexOrder, IndexPosition, IndexRejection, IndexTransfer, INDEX_EVENT_VERSION,
 };
 pub use hash::{write_decimal, StateHash};
 pub use raft::{RaftError, ReplicatedCommand, SequencerRaftNode};

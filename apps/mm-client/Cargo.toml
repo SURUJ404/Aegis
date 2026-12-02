@@ -1,0 +1,22 @@
+[package]
+name = "mm-client"
+description = "Paper-only external market-making client that trades through the Aegis Gateway."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lq-core = { path = "../../crates/core" }
+lq-mm-client = { path = "../../crates/mm-client" }
+lq-sequencer = { path = "../../crates/sequencer" }
+lq-strategy = { path = "../../crates/strategy" }
+lq-types = { path = "../../crates/types" }
+anyhow = { workspace = true }
+rust_decimal = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[lints]
+workspace = true

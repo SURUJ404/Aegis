@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import type { CSSProperties, PointerEvent as RPE } from "react";
-import { apiUrl, killSwitch, postControl, setApiToken, startPolling, websocketUrl } from "./api";
+import { apiUrl, executeSolanaSwap, fetchIndexerStatus, killSwitch, postControl, quoteSolanaSwap, setApiToken, startPolling, websocketUrl } from "./api";
+import type { IndexerStatus, SolanaSwapQuote, SolanaSwapSide } from "./api";
 import { useOrderBookStream } from "./hooks/useOrderBookStream";
 import type { BookResponse, Snapshot } from "./types";
 import { createSim, viewOf, type Entry, type Lvl, type Side } from "./sim";
@@ -34,9 +35,15 @@ export default function EngineApp() {
   const [side, setSide] = useState<Side>("b");
   const [px, setPx] = useState(""), [q, setQ] = useState("0.10"), [tif, setTif] = useState("GTC"), [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
+  const [solanaSide, setSolanaSide] = useState<SolanaSwapSide>("buy");
+  const [solanaAmount, setSolanaAmount] = useState("10");
+  const [solanaQuote, setSolanaQuote] = useState<SolanaSwapQuote | null>(null);
+  const [solanaSwapBusy, setSolanaSwapBusy] = useState(false);
+  const [solanaSwapMessage, setSolanaSwapMessage] = useState("");
   const [unlock, setUnlock] = useState(false);
   const [tokenDraft, setTokenDraft] = useState("");
   const [solanaMempool, setSolanaMempool] = useState(false);
+  const [indexer, setIndexer] = useState<IndexerStatus | null>(null);
   const handleUnauthorized = useCallback(() => setUnlock(true), []);
   const cv = useRef<HTMLCanvasElement>(null), pRef = useRef(P), followRef = useRef(true);
   pRef.current = playhead;
@@ -80,6 +87,31 @@ export default function EngineApp() {
       },
       selectedSymbol,
     );
+  }, [sim, selectedSymbol]);
+
+  // Read-path health: the indexer is deliberately independent from the engine
+  // API. A missing indexer simply disables the read-model chip.
+  useEffect(() => {
+    if (sim) {
+      setIndexer(null);
+      return;
+    }
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        const status = await fetchIndexerStatus();
+        if (!stopped) setIndexer(status);
+      } catch {
+        if (!stopped) setIndexer(null);
+      }
+      if (!stopped) timer = setTimeout(poll, 1_500);
+    };
+    timer = setTimeout(poll, 0);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
   }, [sim, selectedSymbol]);
 
   // A control answer clears itself after a few seconds. One timer per message:
@@ -140,6 +172,48 @@ export default function EngineApp() {
     const e: Entry = { t: "place", side, px: pr, q: qq, tif, id: sim.uid(), own: true };
     sim.push(e); setP(sim.log.length);
     setMsg(e.rej ? `Rejected: ${e.rej.replace(/_/g, " ")}. The rejection is in the log.` : "Order accepted and logged.");
+  };
+  const requestSolanaQuote = async () => {
+    setSolanaSwapBusy(true);
+    setSolanaQuote(null);
+    setSolanaSwapMessage("");
+    try {
+      const quote = await quoteSolanaSwap(solanaSide, solanaAmount);
+      setSolanaQuote(quote);
+      setSolanaSwapMessage("Quote ready. Review the minimum output before submitting.");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (message.includes("401")) setUnlock(true);
+      setSolanaSwapMessage(message);
+    } finally {
+      setSolanaSwapBusy(false);
+    }
+  };
+  const submitSolanaSwap = async () => {
+    if (!solanaQuote) return;
+    const confirmed = window.confirm(
+      `Submit a REAL Jupiter swap?\n\n${solanaQuote.input_amount} ${solanaQuote.input_token} → approximately ${solanaQuote.output_amount} ${solanaQuote.output_token}\nMinimum output: ${solanaQuote.minimum_output_amount} ${solanaQuote.output_token}\n\nThis is a mainnet transaction and cannot be cancelled after submission.`,
+    );
+    if (!confirmed) return;
+    setSolanaSwapBusy(true);
+    setSolanaSwapMessage("");
+    try {
+      const receipt = await executeSolanaSwap(
+        solanaQuote.side,
+        solanaQuote.input_amount,
+        solanaQuote.minimum_output_base_units,
+      );
+      setSolanaQuote(null);
+      setSolanaSwapMessage(
+        `Confirmed: ${receipt.input_amount} ${solanaQuote.input_token} → ${receipt.output_amount} ${solanaQuote.output_token}. Signature ${receipt.signature}`,
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (message.includes("401")) setUnlock(true);
+      setSolanaSwapMessage(message);
+    } finally {
+      setSolanaSwapBusy(false);
+    }
   };
   const control = (action: "start" | "stop" | "reset") => {
     setBusy(true);
@@ -361,8 +435,34 @@ export default function EngineApp() {
                 <option value="FOK">Fill or kill</option><option value="PO">Post only</option></select></label>
             </div>
             <button className="btn primary ticket-submit" disabled={!canTrade} onClick={place}>{sim ? "Place simulated order" : "Order entry unavailable"}</button>
-            <div className="ticket-note" role="status">{sim ? msg || "Simulator orders only; no exchange orders are sent." : "This engine build has no manual-order API. No real orders can be submitted."}</div>
+            <div className="ticket-note" role="status">{sim ? msg || "Simulator orders only; no exchange orders are sent." : "This ticket is read-only for CEX orders. SOL/USDC swaps use the separate Jupiter panel."}</div>
           </form>
+          {!sim && st?.solana_swap_enabled && <form className="panel order-ticket solana-swap-ticket" onSubmit={(event) => {
+            event.preventDefault();
+            void requestSolanaQuote();
+          }}>
+            <div className="panel-heading"><div><span className="eyebrow">JUPITER · SOLANA MAINNET</span><h2>One-shot swap</h2></div><span className="read-only-badge live-swap-badge">REAL FUNDS</span></div>
+            <div className="seg" role="group" aria-label="Swap direction">
+              <button type="button" className="b" aria-pressed={solanaSide === "buy"} onClick={() => { setSolanaSide("buy"); setSolanaQuote(null); }}>Buy SOL</button>
+              <button type="button" className="a" aria-pressed={solanaSide === "sell"} onClick={() => { setSolanaSide("sell"); setSolanaQuote(null); }}>Sell SOL</button>
+            </div>
+            <label>{solanaSide === "buy" ? "Spend (USDC)" : "Sell (SOL)"}
+              <input className="num" inputMode="decimal" type="number" min="0" step={solanaSide === "buy" ? "0.000001" : "0.000000001"} value={solanaAmount}
+                onChange={(event) => { setSolanaAmount(event.target.value); setSolanaQuote(null); }} />
+            </label>
+            <button className="btn ticket-submit" type="submit" disabled={solanaSwapBusy || !solanaAmount}>
+              {solanaSwapBusy ? "Working…" : "Get Jupiter quote"}
+            </button>
+            {solanaQuote && <div className="swap-quote" aria-live="polite">
+              <div><span>Estimated output</span><b className="num">{solanaQuote.output_amount} {solanaQuote.output_token}</b></div>
+              <div><span>Minimum output</span><b className="num">{solanaQuote.minimum_output_amount} {solanaQuote.output_token}</b></div>
+              <small>Maximum slippage {(solanaQuote.slippage_bps / 100).toFixed(2)}%. Quotes are refreshed at submission.</small>
+            </div>}
+            <button className="btn primary ticket-submit" type="button" disabled={!solanaQuote || solanaSwapBusy || !st.strategy_running || v.halted} onClick={() => void submitSolanaSwap()}>
+              {solanaSide === "buy" ? "Confirm buy SOL" : "Confirm sell SOL"}
+            </button>
+            <div className="ticket-note" role="status">{solanaSwapMessage || (!st.strategy_running ? "Start the engine to enable live swaps." : v.halted ? "Kill switch is engaged; live swaps are disabled." : "Each confirmed submission sends one bounded mainnet transaction.")}</div>
+          </form>}
           <section className="panel risk-panel" aria-label="Risk limits and engine controls">
             <div className="panel-heading"><div><span className="eyebrow">RISK &amp; SAFETY</span><h2>Engine controls</h2></div><span className={v.halted ? "risk-state danger" : "risk-state"}>{v.halted ? "HALTED" : "ARMED"}</span></div>
             <div className="risk-stat"><span>Net position</span><b className="num">{f(v.pos, 4)}</b></div>
@@ -384,6 +484,16 @@ export default function EngineApp() {
             <div className="telemetry-stats">
               <span className="num">p50 {ns(stream.latency.p50_ns)}</span><span className="num">p99 {ns(stream.latency.p99_ns)}</span>
               <span className="hash-badge num" title={v.hash ?? undefined}>{v.hash ? `HASH ${v.hash.slice(0, 10)}…` : "HASH —"}</span>
+              <span
+                className={`hash-badge num${indexer?.errors || indexer?.gaps ? " danger" : ""}`}
+                title={indexer
+                  ? `Indexer read model: seq ${indexer.last_global_seq}, offset ${indexer.next_offset}/${indexer.high_watermark}, ${indexer.counts.fills} fills, ${indexer.errors} errors, ${indexer.gaps} gaps`
+                  : "Indexer read model is offline"}
+              >
+                {indexer
+                  ? `IDX ${indexer.last_global_seq} · ${indexer.lag_records} lag`
+                  : "IDX offline"}
+              </span>
             </div>
           </div>
           {!sim && selectedMarket === "SOL" && <div className="market-scope-note">SOL price and order book are market-specific. The engine order log, fills, and risk remain shared across configured symbols.</div>}

@@ -13,4 +13,4 @@ pub mod metrics;
 pub mod runner;
 
 pub use metrics::{BacktestResult, EquitySample, PerfMetrics};
-pub use runner::{BacktestConfig, BacktestRunner};
+pub use runner::{BacktestConfig, BacktestRunner, DecisionObservation};

@@ -1,0 +1,29 @@
+[package]
+name = "lq-consensus"
+description = "Multi-node Raft replication for the deterministic money state machine (paper-only)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lq-types = { path = "../types" }
+lq-sequencer = { path = "../sequencer" }
+lq-perps = { path = "../perps" }
+openraft = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+tokio = { workspace = true }
+reqwest = { workspace = true }
+axum = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+rust_decimal = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+rust_decimal_macros = { workspace = true }
+
+[lints]
+workspace = true

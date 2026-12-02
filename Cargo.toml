@@ -10,6 +10,7 @@ members = [
     "crates/risk",
     "crates/execution",
     "crates/lq-gateway",
+    "crates/mm-client",
     "crates/simulator",
     "crates/backtest",
     "crates/persistence",
@@ -19,6 +20,8 @@ members = [
     "crates/clob",
     "crates/perps",
     "crates/oracle",
+    "crates/indexer",
+    "crates/consensus",
     "crates/solana-market-data",
     "crates/solana/types",
     "crates/solana/execution",
@@ -28,6 +31,10 @@ members = [
     "apps/backtest-runner",
     "apps/simulator",
     "apps/api-server",
+    "apps/gateway",
+    "apps/indexer",
+    "apps/raft-node",
+    "apps/mm-client",
     "apps/tui",
 ]
 
@@ -93,6 +100,7 @@ criterion = "0.5"
 
 # Deterministic hashing / WAL integrity / property tests
 sha2 = "0.10"
+openraft = { version = "0.9.26", features = ["storage-v2", "serde"] }
 crc32fast = "1"
 proptest = "1"
 

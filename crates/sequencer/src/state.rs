@@ -72,6 +72,14 @@ pub enum ApplyOutput {
     Fill {
         taker_order_id: Uuid,
         maker_order_id: Uuid,
+        /// Subaccount owning the taker order. The CLOB does not know about
+        /// subaccounts, so it emits `0`; the perps composition rewrites this
+        /// before the output leaves `apply`.
+        #[serde(default)]
+        taker_subaccount: u64,
+        /// Subaccount owning the maker order (same rewrite contract).
+        #[serde(default)]
+        maker_subaccount: u64,
         market: MarketId,
         price: Price,
         quantity: Qty,

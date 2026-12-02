@@ -77,8 +77,16 @@ impl EngineConfig {
         {
             self.api.bind = v;
         }
-        if let Ok(v) = std::env::var("LQ_API_TOKEN").or_else(|_| std::env::var("API_TOKEN")) {
-            self.api.token = (!v.is_empty()).then_some(v);
+        if let Some(token) = std::env::var("LQ_API_TOKEN")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| {
+                std::env::var("API_TOKEN")
+                    .ok()
+                    .filter(|value| !value.trim().is_empty())
+            })
+        {
+            self.api.token = Some(token.trim().to_owned());
         }
         if let Ok(v) = std::env::var("LQ_WEB_DIR") {
             self.api.web_dir = v;
@@ -397,5 +405,16 @@ mod tests {
         let cfg = EngineConfig::default().with_env_overrides();
         std::env::remove_var("PORT");
         assert_eq!(cfg.api.bind, "0.0.0.0:12345");
+    }
+
+    #[test]
+    fn api_token_alias_is_used_when_preferred_variable_is_empty() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        std::env::set_var("LQ_API_TOKEN", "");
+        std::env::set_var("API_TOKEN", "render-token");
+        let cfg = EngineConfig::default().with_env_overrides();
+        std::env::remove_var("LQ_API_TOKEN");
+        std::env::remove_var("API_TOKEN");
+        assert_eq!(cfg.api.token.as_deref(), Some("render-token"));
     }
 }

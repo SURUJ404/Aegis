@@ -14,6 +14,7 @@ function demoSnapshot(): SolanaMempoolSnapshot {
   return {
     configured: true,
     connected: true,
+    token_configured: false,
     status: "demo",
     source: "Simulated demo transactions",
     commitment: "demo data; not a live validator feed",
@@ -116,6 +117,9 @@ export default function SolanaMempool({ onBack, onUnauthorized, demo = false }: 
         {demo
           ? "Simulated transaction samples for the dashboard demo. These are not real signatures or a live validator feed."
           : "Yellowstone Geyser processed transaction stream. Solana does not expose a public global mempool; these transactions are observed at the provider’s processed stage, not guaranteed pending or pre-execution."}
+        {!demo && snapshot?.configured && <span className="solana-auth-status">
+          Provider token: {snapshot.token_configured ? "configured (value hidden)" : "not set; required only if your provider requires authentication"}
+        </span>}
       </div>
       {error && <div className="solana-message" role="status">{error}</div>}
       {snapshot?.last_error && <div className="solana-message" role="status">{snapshot.last_error}</div>}
@@ -146,7 +150,7 @@ export default function SolanaMempool({ onBack, onUnauthorized, demo = false }: 
               ? "No transactions match the current filter."
               : snapshot?.configured
                 ? "Waiting for transactions from the Yellowstone provider."
-                : "Feed not configured. Set AEGIS_SOLANA_GEYSER_ENDPOINT and restart the engine."}
+                : "Feed not configured. Set AEGIS_SOLANA_GEYSER_ENDPOINT and, if required by your provider, AEGIS_SOLANA_GEYSER_TOKEN in the engine environment, then restart it."}
           </div>
         )}
         <div className="mempool-footnote">

@@ -57,11 +57,14 @@ and `/metrics` on Render's injected `PORT`; `/api/v1/health` is the unauthentica
 health check. `render.yaml` sets `autoDeploy: true` and provisions Singapore
 Postgres and Key Value resources.
 
-Set `API_TOKEN`, `AEGIS_CEX_API_KEY`, `AEGIS_CEX_SECRET_KEY`,
-`AEGIS_CEX_PASSPHRASE`, and `AEGIS_SOLANA_PRIVATE_KEY` as Render secrets.
-Database and Redis URLs are wired from the managed resources. Do not use
-production keys until live execution has completed exchange-specific
-authentication, reconciliation, and failover validation.
+Set `API_TOKEN` as a Render secret. CEX credentials are placeholders only;
+live CEX routing is not enabled. Solana live execution and automatic
+rebalancing are explicitly set to `false` in the Blueprint. The gated Jupiter
+path additionally requires `AEGIS_SOLANA_PRIVATE_KEY`,
+`AEGIS_SOLANA_JUPITER_API_KEY`, explicit risk limits, and `mode = "live"` in
+the engine config. It has not been validated with a mainnet transaction; do not
+enable it with funds. Database and Redis URLs are wired from the managed
+resources.
 
 The same environment overrides work locally:
 

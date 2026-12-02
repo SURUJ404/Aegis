@@ -1,0 +1,23 @@
+[package]
+name = "indexer"
+description = "Paper-only read-path indexer: Kafka/Redpanda events -> projection -> REST/WS."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "indexer"
+path = "src/main.rs"
+
+[dependencies]
+lq-indexer = { path = "../../crates/indexer" }
+lq-sequencer = { path = "../../crates/sequencer" }
+axum = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+anyhow = { workspace = true }
+dotenvy = { workspace = true }
+
+[lints]
+workspace = true

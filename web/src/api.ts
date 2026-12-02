@@ -7,6 +7,42 @@ const POLL_MS = 1000;
 const LOG_LIMIT = 5000;
 
 const API_ORIGIN = (import.meta.env.VITE_API_URL ?? "").replace(/\/+$/, "");
+/// The indexer is a separate read-path service. When `VITE_INDEXER_URL` is
+/// unset it is assumed to be proxied on the same origin (the production shape).
+const INDEXER_ORIGIN = (import.meta.env.VITE_INDEXER_URL ?? "").replace(/\/+$/, "");
+
+export interface IndexerCounts {
+  orders: number;
+  open_orders: number;
+  fills: number;
+  positions: number;
+  funding: number;
+  rejections: number;
+}
+
+/// Read-model health snapshot served by `lq-indexer` (`GET /v1/status`).
+export interface IndexerStatus {
+  last_global_seq: number;
+  state_hash: string;
+  next_offset: number;
+  high_watermark: number;
+  lag_records: number;
+  processed: number;
+  duplicates: number;
+  errors: number;
+  gaps: number;
+  counts: IndexerCounts;
+}
+
+export function indexerUrl(path: string): string {
+  return `${INDEXER_ORIGIN}${path}`;
+}
+
+export async function fetchIndexerStatus(): Promise<IndexerStatus> {
+  const res = await fetch(indexerUrl("/v1/status"), { headers: authHeaders() });
+  if (!res.ok) throw new Error(`indexer status failed: ${res.status}`);
+  return res.json();
+}
 
 export interface SolanaTransaction {
   signature: string;
@@ -21,6 +57,7 @@ export interface SolanaTransaction {
 export interface SolanaMempoolSnapshot {
   configured: boolean;
   connected: boolean;
+  token_configured: boolean;
   status: string;
   source: string;
   latest_slot?: number | null;
@@ -29,6 +66,28 @@ export interface SolanaMempoolSnapshot {
   commitment: string;
   last_error?: string | null;
   transactions: SolanaTransaction[];
+}
+
+export type SolanaSwapSide = "buy" | "sell";
+
+export interface SolanaSwapQuote {
+  side: SolanaSwapSide;
+  input_token: "USDC" | "SOL";
+  output_token: "USDC" | "SOL";
+  input_amount: string;
+  output_amount: string;
+  minimum_output_amount: string;
+  minimum_output_base_units: string;
+  slippage_bps: number;
+  quoted_at_ms: number;
+}
+
+export interface SolanaSwapReceipt {
+  signature: string;
+  confirmed: boolean;
+  input_amount: string;
+  output_amount: string;
+  network_fee_lamports: string;
 }
 
 export function apiUrl(path: string): string {
@@ -83,14 +142,30 @@ export async function fetchLog(from?: number): Promise<LogResponse> {
 }
 
 export async function postControl(action: "start" | "stop" | "reset", reason?: string): Promise<ControlResponse> {
-  return postJson(apiUrl(`/api/v1/control/${action}`), reason ? { reason } : undefined);
+  return postJson<ControlResponse>(apiUrl(`/api/v1/control/${action}`), reason ? { reason } : undefined);
 }
 
 export async function killSwitch(reason: string): Promise<ControlResponse> {
-  return postJson(apiUrl("/api/v1/control/kill"), { reason });
+  return postJson<ControlResponse>(apiUrl("/api/v1/control/kill"), { reason });
 }
 
-async function postJson(url: string, body?: unknown): Promise<ControlResponse> {
+export async function quoteSolanaSwap(side: SolanaSwapSide, amount: string): Promise<SolanaSwapQuote> {
+  return postJson<SolanaSwapQuote>(apiUrl("/api/v1/solana/swap/quote"), { side, amount });
+}
+
+export async function executeSolanaSwap(
+  side: SolanaSwapSide,
+  amount: string,
+  minimumOutputAmount: string,
+): Promise<SolanaSwapReceipt> {
+  return postJson<SolanaSwapReceipt>(apiUrl("/api/v1/solana/swap"), {
+    side,
+    amount,
+    minimum_output_amount: minimumOutputAmount,
+  });
+}
+
+async function postJson<T>(url: string, body?: unknown): Promise<T> {
   const res = await fetch(url, {
     method: "POST",
     headers: { ...authHeaders(), ...(body ? { "content-type": "application/json" } : {}) },
@@ -98,9 +173,20 @@ async function postJson(url: string, body?: unknown): Promise<ControlResponse> {
   });
   if (!res.ok) {
     const text = await res.text().catch(() => "");
-    throw new Error(`control request failed: ${res.status}${text ? ` ${text.slice(0, 120)}` : ""}`);
+    let detail = text.slice(0, 120);
+    try {
+      const body = JSON.parse(text) as { error?: unknown; signature?: unknown };
+      if (typeof body.signature === "string") {
+        detail = `${typeof body.error === "string" ? body.error : "request failed"}; signature ${body.signature}`;
+      } else if (typeof body.error === "string") {
+        detail = body.error.slice(0, 120);
+      }
+    } catch {
+      // Keep the bounded response text for non-JSON errors.
+    }
+    throw new Error(`API request failed: ${res.status}${detail ? ` ${detail}` : ""}`);
   }
-  const payload = (await res.json()) as ControlResponse;
+  const payload = (await res.json()) as T;
   return payload;
 }
 

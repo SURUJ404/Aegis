@@ -224,6 +224,12 @@ kbd{border:1px solid var(--line);border-radius:3px;padding:0 4px;font-family:var
 .ticket-note,.risk-config-note{color:var(--mute);font-size:10px;line-height:1.5}
 .risk-state{border:1px solid rgba(72,198,169,.35);border-radius:999px;padding:4px 8px;color:var(--bid);font-size:9px;font-weight:700}
 .risk-state.danger{color:var(--ask);border-color:rgba(241,116,110,.4);background:var(--askbg)}
+.live-swap-badge{color:var(--ask);border-color:rgba(241,116,110,.55);background:var(--askbg)}
+.solana-swap-ticket .seg button{min-height:44px}
+.swap-quote{display:grid;gap:8px;padding:10px;border:1px solid var(--line);border-radius:7px;background:rgba(5,12,19,.25);font-size:10px}
+.swap-quote>div{display:flex;justify-content:space-between;gap:8px}
+.swap-quote>div span,.swap-quote small{color:var(--mute)}
+.swap-quote b{text-align:right}
 .risk-stat{display:flex;justify-content:space-between;padding:8px 0;border-top:1px solid var(--line);font-size:11px}
 .risk-stat span{color:var(--mute)}
 .risk-config-note{padding:8px;border:1px dashed var(--line);border-radius:6px}
@@ -255,6 +261,7 @@ kbd{border:1px solid var(--line);border-radius:3px;padding:0 4px;font-family:var
 .solana-symbol{font-size:16px;font-weight:700;letter-spacing:.04em}
 .solana-source,.solana-warning,.solana-empty{color:var(--mute);font-size:12px}
 .solana-source,.solana-message{padding:10px 14px;border:1px solid var(--line);border-radius:8px;background:var(--panel)}
+.solana-auth-status{display:block;margin-top:5px;color:var(--mute);font-size:10px}
 .solana-message{border-color:rgba(241,116,110,.4);color:var(--ask);overflow-wrap:anywhere}
 .solana-message.success{border-color:rgba(72,198,169,.4);color:var(--bid)}
 .solana-grid{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(320px,.8fr);gap:14px;align-items:start}

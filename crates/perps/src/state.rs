@@ -242,6 +242,278 @@ impl PerpsState {
         self.oracle.gate(market, ts_ms)
     }
 
+    /// Build the durable read-model event envelope for one applied entry.
+    ///
+    /// This is a pure read of the post-apply state; it never mutates the state
+    /// machine and is only called after the WAL append has succeeded.
+    pub fn build_index_envelope(
+        &self,
+        entry: &LogEntry,
+        outputs: &[ApplyOutput],
+    ) -> lq_sequencer::IndexEventEnvelope {
+        use lq_sequencer::{
+            IndexAdl, IndexEventEnvelope, IndexFill, IndexFunding, IndexLiquidation, IndexOracle,
+            IndexOrder, IndexPosition, IndexRejection, IndexTransfer, INDEX_EVENT_VERSION,
+        };
+
+        let mut order_ids: BTreeSet<Uuid> = BTreeSet::new();
+        let mut owners: BTreeMap<Uuid, SubaccountId> = BTreeMap::new();
+        let mut touched: BTreeSet<(SubaccountId, MarketId)> = BTreeSet::new();
+        let mut fills = Vec::new();
+        let mut funding = Vec::new();
+        let mut transfers = Vec::new();
+        let mut liquidations = Vec::new();
+        let mut adl_events = Vec::new();
+        let mut margin_flags = Vec::new();
+        let mut oracle = Vec::new();
+        let mut rejections = Vec::new();
+
+        // Attribution fallback for orders the state machine has already closed:
+        // the entry that placed/replaced it is authoritative for the owner.
+        match &entry.payload {
+            EntryPayload::PlaceOrder(cmd) => {
+                owners.insert(cmd.order_id, cmd.subaccount.unwrap_or(DEFAULT_SUBACCOUNT));
+            }
+            EntryPayload::ReplaceOrder { new, .. } => {
+                owners.insert(new.order_id, new.subaccount.unwrap_or(DEFAULT_SUBACCOUNT));
+            }
+            _ => {}
+        }
+
+        for (ordinal, output) in outputs.iter().enumerate() {
+            match output {
+                ApplyOutput::Fill {
+                    taker_order_id,
+                    maker_order_id,
+                    taker_subaccount,
+                    maker_subaccount,
+                    market,
+                    price,
+                    quantity,
+                    taker_fee,
+                    maker_fee,
+                    ts_ms,
+                } => {
+                    let taker_sub = if *taker_subaccount != 0 {
+                        *taker_subaccount
+                    } else {
+                        self.order_owner
+                            .get(taker_order_id)
+                            .copied()
+                            .unwrap_or(DEFAULT_SUBACCOUNT)
+                    };
+                    let maker_sub = if *maker_subaccount != 0 {
+                        *maker_subaccount
+                    } else {
+                        self.order_owner
+                            .get(maker_order_id)
+                            .copied()
+                            .unwrap_or(DEFAULT_SUBACCOUNT)
+                    };
+                    let taker_side = self
+                        .clob
+                        .order(*taker_order_id)
+                        .map(|o| o.side)
+                        .unwrap_or(Side::Bid);
+                    fills.push(IndexFill {
+                        fill_id: format!("{}:{}", entry.global_seq, ordinal),
+                        global_seq: entry.global_seq,
+                        market: market.clone(),
+                        taker_order_id: *taker_order_id,
+                        maker_order_id: *maker_order_id,
+                        taker_subaccount: taker_sub,
+                        maker_subaccount: maker_sub,
+                        taker_side,
+                        price: *price,
+                        quantity: *quantity,
+                        taker_fee: *taker_fee,
+                        maker_fee: *maker_fee,
+                        ts_ms: *ts_ms,
+                    });
+                    order_ids.insert(*taker_order_id);
+                    order_ids.insert(*maker_order_id);
+                    owners.insert(*taker_order_id, taker_sub);
+                    owners.insert(*maker_order_id, maker_sub);
+                    touched.insert((taker_sub, market.clone()));
+                    touched.insert((maker_sub, market.clone()));
+                }
+                ApplyOutput::Placed { order_id, .. } => {
+                    order_ids.insert(*order_id);
+                }
+                ApplyOutput::Cancelled { order_id, .. }
+                | ApplyOutput::Rejected { order_id, .. }
+                | ApplyOutput::Expired { order_id, .. } => {
+                    order_ids.insert(*order_id);
+                }
+                ApplyOutput::Transferred {
+                    subaccount,
+                    amount,
+                    collateral_after,
+                    ts_ms,
+                } => {
+                    transfers.push(IndexTransfer {
+                        subaccount: *subaccount,
+                        amount: *amount,
+                        collateral_after: *collateral_after,
+                        ts_ms: *ts_ms,
+                    });
+                    touched.insert((*subaccount, entry.market.clone()));
+                }
+                ApplyOutput::Liquidated {
+                    subaccount,
+                    market,
+                    quantity,
+                    book_filled,
+                    insurance_filled,
+                    limit_price,
+                    ts_ms,
+                } => {
+                    liquidations.push(IndexLiquidation {
+                        subaccount: *subaccount,
+                        market: market.clone(),
+                        quantity: *quantity,
+                        book_filled: *book_filled,
+                        insurance_filled: *insurance_filled,
+                        limit_price: *limit_price,
+                        ts_ms: *ts_ms,
+                    });
+                    touched.insert((*subaccount, market.clone()));
+                }
+                ApplyOutput::FundingSettled {
+                    market,
+                    rate,
+                    payments,
+                    ts_ms,
+                } => {
+                    funding.push(IndexFunding {
+                        market: market.clone(),
+                        rate: *rate,
+                        payments: payments.clone(),
+                        ts_ms: *ts_ms,
+                    });
+                    for (subaccount, _) in payments {
+                        touched.insert((*subaccount, market.clone()));
+                    }
+                }
+                ApplyOutput::Adl {
+                    subaccount,
+                    market,
+                    quantity,
+                    price,
+                    ts_ms,
+                } => {
+                    adl_events.push(IndexAdl {
+                        subaccount: *subaccount,
+                        market: market.clone(),
+                        quantity: *quantity,
+                        price: *price,
+                        ts_ms: *ts_ms,
+                    });
+                    touched.insert((*subaccount, market.clone()));
+                }
+                ApplyOutput::MarginFlagged { subaccount, .. } => {
+                    margin_flags.push(*subaccount);
+                }
+                ApplyOutput::OraclePublished {
+                    market,
+                    price,
+                    sources,
+                    ts_ms,
+                } => {
+                    oracle.push(IndexOracle {
+                        market: market.clone(),
+                        price: *price,
+                        sources: *sources,
+                        ts_ms: *ts_ms,
+                    });
+                }
+            }
+        }
+
+        for output in outputs {
+            if let ApplyOutput::Rejected {
+                order_id,
+                market,
+                reason,
+                ts_ms,
+            } = output
+            {
+                rejections.push(IndexRejection {
+                    order_id: *order_id,
+                    market: market.clone(),
+                    reason: (*reason).to_owned(),
+                    ts_ms: *ts_ms,
+                });
+            }
+        }
+
+        let orders: Vec<IndexOrder> = order_ids
+            .iter()
+            .filter_map(|id| self.clob.order(*id))
+            .map(|o| {
+                let reduce_only = self
+                    .reduce_only_open
+                    .values()
+                    .any(|ids| ids.contains(&o.order_id));
+                IndexOrder {
+                    order_id: o.order_id,
+                    client_order_id: o.client_order_id.clone(),
+                    market: o.market.clone(),
+                    subaccount: self
+                        .order_owner
+                        .get(&o.order_id)
+                        .copied()
+                        .or_else(|| owners.get(&o.order_id).copied())
+                        .unwrap_or(DEFAULT_SUBACCOUNT),
+                    side: o.side,
+                    order_type: o.order_type,
+                    price: o.price,
+                    quantity: o.quantity,
+                    filled_quantity: o.filled_quantity,
+                    status: o.status,
+                    time_in_force: o.time_in_force,
+                    reduce_only,
+                    owner: o.owner.clone(),
+                    created_ts_ms: o.created_ts_ms,
+                    updated_ts_ms: o.updated_ts_ms,
+                }
+            })
+            .collect();
+
+        let positions: Vec<IndexPosition> = touched
+            .into_iter()
+            .filter_map(|(subaccount, market)| {
+                let sa = self.subaccounts.get(&subaccount)?;
+                let pos = sa.positions.get(&market);
+                Some(IndexPosition {
+                    subaccount,
+                    market: market.clone(),
+                    base_qty: pos.map(|p| p.base_qty).unwrap_or(Decimal::ZERO),
+                    avg_entry: pos.map(|p| p.avg_entry).unwrap_or(Decimal::ZERO),
+                    collateral: sa.collateral,
+                    realized_pnl: sa.realized_pnl,
+                    ts_ms: entry.ts_ms,
+                })
+            })
+            .collect();
+
+        IndexEventEnvelope {
+            version: INDEX_EVENT_VERSION,
+            entry: entry.clone(),
+            orders,
+            fills,
+            positions,
+            funding,
+            transfers,
+            liquidations,
+            adl: adl_events,
+            margin_flags,
+            oracle,
+            rejections,
+            state_hash: self.state_hash().as_hex(),
+        }
+    }
+
     /// Equity = cash + Σ position marked to the reference price.
     pub fn equity_of(&self, subaccount: SubaccountId) -> Decimal {
         let Some(sa) = self.subaccounts.get(&subaccount) else {
@@ -1573,7 +1845,26 @@ impl StateMachine for PerpsState {
         }
 
         // CLOB outputs → subaccount cash/positions (atomic with the match).
+        // Attribute fills while order ownership is still known; the CLOB emits
+        // `0` because it has no subaccount concept.
         out.extend_from_slice(&clob_out);
+        for output in out.iter_mut() {
+            if let ApplyOutput::Fill {
+                taker_order_id,
+                maker_order_id,
+                taker_subaccount,
+                maker_subaccount,
+                ..
+            } = output
+            {
+                if let Some(sub) = self.order_owner.get(taker_order_id) {
+                    *taker_subaccount = *sub;
+                }
+                if let Some(sub) = self.order_owner.get(maker_order_id) {
+                    *maker_subaccount = *sub;
+                }
+            }
+        }
         let mut touched: BTreeSet<(SubaccountId, MarketId)> = BTreeSet::new();
         self.process_clob_outputs(&clob_out, &mut touched, &mut out, entry.ts_ms);
 

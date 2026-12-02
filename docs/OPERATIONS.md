@@ -11,10 +11,10 @@ The single `EngineConfig` schema (TOML) drives all binaries. Unknown fields
 are ignored; missing fields default.
 
 ```toml
-mode = "paper"            # "paper" only. "live" is refused by the engine.
+mode = "paper"            # Default. "live" enables only the gated Jupiter SOL/USDC path.
 
 symbols = ["BTC-USDT"]
-venues = ["paper", "simulated"]   # live venues: "okx" | "binance" | "bybit"
+venues = ["paper", "simulated"]   # Live CEX venues are not enabled.
 
 [paper]
 base_latency_ms = 2.0
@@ -117,6 +117,8 @@ Served by `trading-engine` and `api-server`:
 | GET | `/api/v1/orders` | order history |
 | GET | `/api/v1/market-state` | latest `MarketState` per venue/symbol |
 | GET | `/api/v1/risk` | risk status + halt reason |
+| POST | `/api/v1/solana/swap/quote` | quote one bounded SOL/USDC Jupiter swap |
+| POST | `/api/v1/solana/swap` | submit a quoted SOL/USDC Jupiter swap |
 | POST | `/api/v1/control/start` | start strategies |
 | POST | `/api/v1/control/stop` | stop strategies + cancel all |
 | POST | `/api/v1/control/reset` | release kill switch |
@@ -124,11 +126,57 @@ Served by `trading-engine` and `api-server`:
 
 ### Authentication
 
-If `api.token` is set (or the `API_TOKEN` environment variable is set, which
-overrides it), every `/api/*` endpoint requires an
+If `api.token` is set (or `LQ_API_TOKEN` / `API_TOKEN` is set, which overrides
+it), every `/api/*` endpoint requires an
 `Authorization: Bearer <token>` header; requests without a valid token get
 `401`. `GET /healthz` (liveness probe) and CORS preflight `OPTIONS` requests
 are always exempt, so load balancers and the web dashboard keep working.
+
+## Gated Solana live execution
+
+The only live venue wired into `trading-engine` is Jupiter Swap API v2 for
+SOL/USDC. It supports the automatic inventory rebalancer and a separate,
+authenticated manual quote-and-confirm swap interface; it is not a CEX market
+maker or a Raydium executor. The engine refuses live startup unless all of
+these conditions hold:
+
+- The TOML config sets `mode = "live"` and does not configure live CEX venues.
+- `AEGIS_SOLANA_LIVE_EXECUTION=true` and at least one separate action opt-in:
+  `AEGIS_SOLANA_REBALANCE_ENABLED=true` for automatic rebalancing or
+  `AEGIS_SOLANA_MANUAL_SWAPS_ENABLED=true` for user-confirmed swaps. All flags
+  default to `false`; enabling manual swaps alone does not start rebalancing.
+- `AEGIS_SOLANA_PRIVATE_KEY` and `AEGIS_SOLANA_JUPITER_API_KEY` are valid.
+- A non-empty API bearer token is configured, so Start/Stop/Kill controls are
+  authenticated.
+- `LQ_PERSISTENCE_ENABLED=true` and PostgreSQL migrations succeed. Each trade's
+  notional is reserved against the UTC daily cap before signing/submission.
+- Per-trade and daily caps are set explicitly. Automatic rebalancing also
+  requires target allocation and trigger deviation. Amounts ending in
+  `_USDC_MICRO` are six-decimal USDC units.
+
+The engine remains stopped until the authenticated Start control is used. It
+does not submit a transaction at boot. Manual swaps also require the engine to
+be started, a clear kill switch, sufficient token balance, and no unresolved
+attempt. The dashboard obtains a fresh quote and requires a separate
+confirmation before submission. Manual and automatic swaps share the same
+per-trade and UTC daily USDC caps and are serialized against one another.
+The quote request body is `{"side":"buy","amount":"10"}` (or `"sell"` with a
+SOL amount). Submit the quote's `minimum_output_base_units` as
+`minimum_output_amount` to `/api/v1/solana/swap`; the engine re-quotes and
+rejects execution if the displayed minimum is no longer achievable.
+
+An unknown submission outcome engages the kill switch; the attempt and
+signature are durably recorded, and any `pending`/`unknown` attempt blocks
+startup and later Start requests until it is independently reconciled. Never
+clear such a record without checking the signature and repairing local position
+state. Neither live path has been verified with a mainnet transaction.
+
+Yellowstone Geyser is an independent monitor of processed transactions, not a
+market signal or a global pending-transaction feed. Configure
+`AEGIS_SOLANA_GEYSER_ENDPOINT` and the optional `AEGIS_SOLANA_GEYSER_TOKEN`;
+the token is sent through Yellowstone's `x-token` authentication header. The
+live Geyser transport runs on Unix deployment targets; the local Windows build
+can validate settings but remains offline.
 
 ## Metrics
 

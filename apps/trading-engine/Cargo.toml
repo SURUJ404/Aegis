@@ -24,6 +24,8 @@ lq-persistence = { path = "../../crates/persistence" }
 lq-api = { path = "../../crates/api" }
 lq-sequencer = { path = "../../crates/sequencer" }
 lq-solana-mempool = { path = "../../crates/solana/mempool" }
+lq-solana-execution = { path = "../../crates/solana/execution" }
+lq-solana-types = { path = "../../crates/solana/types" }
 tokio = { workspace = true }
 tracing = { workspace = true }
 anyhow = { workspace = true }

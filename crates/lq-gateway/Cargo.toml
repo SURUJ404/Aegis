@@ -1,17 +1,32 @@
 [package]
 name = "lq-gateway"
-description = "Cryptographic order-signing gateway for live CEX venues (Ed25519 + HMAC-SHA256)."
+description = "Signed-order gateway and venue signing primitives (Ed25519 + HMAC-SHA256)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
+lq-types = { path = "../types" }
+lq-sequencer = { path = "../sequencer" }
+lq-perps = { path = "../perps" }
+axum = { workspace = true, features = ["ws"] }
+tokio = { workspace = true }
+tracing = { workspace = true }
+subtle = "2"
 ed25519-dalek = { version = "2.1", features = ["rand_core", "zeroize"] }
 hmac = "0.12"
 sha2 = "0.10"
 base64 = "0.22"
 zeroize = { version = "1.8", features = ["derive"] }
-thiserror = "2"
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { version = "2" }
+uuid = { workspace = true }
+rust_decimal = { workspace = true }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+tempfile = "3"
 
 [lints]
 workspace = true
