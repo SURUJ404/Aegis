@@ -13,8 +13,10 @@ use yellowstone_grpc_proto::prelude::{
     SubscribeRequestFilterTransactions,
 };
 
+#[cfg(any(unix, test))]
+use crate::SolanaGeyserConfig;
 #[cfg(unix)]
-use crate::{now_ms, ObservedTransaction, SolanaGeyserConfig, SolanaMempool};
+use crate::{now_ms, ObservedTransaction, SolanaMempool};
 
 #[cfg(unix)]
 pub async fn run_transaction_feed(config: SolanaGeyserConfig, mempool: SolanaMempool) {
@@ -28,7 +30,7 @@ pub async fn run_transaction_feed(config: SolanaGeyserConfig, mempool: SolanaMem
                 backoff = Duration::from_secs(2);
             }
             Err(error) => {
-                let message = redact_error(error.to_string(), &config);
+                let message = redact_error(format!("{error:#}"), &config);
                 tracing::warn!(error = %message, "Solana transaction feed disconnected");
                 mempool.set_feed_state(false, Some(message));
             }
@@ -38,7 +40,7 @@ pub async fn run_transaction_feed(config: SolanaGeyserConfig, mempool: SolanaMem
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, test))]
 fn redact_error(mut message: String, config: &SolanaGeyserConfig) -> String {
     message = message.replace(&config.endpoint, "[GEYSER_ENDPOINT]");
     if let Some(token) = config.token.as_deref() {
@@ -153,4 +155,29 @@ async fn connect_and_stream(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn error_chain_is_preserved_and_credentials_are_redacted() {
+        let config = SolanaGeyserConfig {
+            endpoint: "https://geyser.example".to_owned(),
+            token: Some("test-credential-value".to_owned()),
+            program_filters: Vec::new(),
+        };
+        let error = anyhow::anyhow!(
+            "connect to {} with token {}",
+            config.endpoint,
+            config.token.as_deref().unwrap()
+        )
+        .context("Geyser connection failed");
+
+        let message = redact_error(format!("{error:#}"), &config);
+        assert!(message.contains("Geyser connection failed"));
+        assert!(!message.contains(&config.endpoint));
+        assert!(!message.contains(config.token.as_deref().unwrap()));
+    }
 }
