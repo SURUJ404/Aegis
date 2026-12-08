@@ -52,6 +52,26 @@ pub struct OrderBook {
     last_event_ts: TimestampMs,
 }
 
+/// A single price level consumed by an aggressive sweep.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SweepFill {
+    pub price: Price,
+    pub qty: Qty,
+}
+
+/// Result of walking the book for a given quantity.
+///
+/// `unfilled_qty` is non-zero when the book does not have enough depth (or the
+/// limit stops the walk before the requested quantity is exhausted).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SweepResult {
+    pub fills: Vec<SweepFill>,
+    pub filled_qty: Qty,
+    /// Volume-weighted average price over `fills`; `None` when nothing filled.
+    pub vwap: Option<Price>,
+    pub unfilled_qty: Qty,
+}
+
 /// Outcome of applying an incremental update.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeltaOutcome {
@@ -287,6 +307,61 @@ impl OrderBook {
         })
     }
 
+    /// Walk the book outward from the touch to fill `qty` on `side`.
+    ///
+    /// `side` is the aggressor: a bid consumes asks, an ask consumes bids. An
+    /// optional `limit` stops the walk at the worst acceptable price (inclusive
+    /// for both sides), so a sweep never fills outside the order's limit.
+    /// Each consumed level becomes its own [`SweepFill`]; partial fills of the
+    /// last level are supported.
+    pub fn sweep(&self, side: Side, qty: Qty, limit: Option<Price>) -> SweepResult {
+        let mut result = SweepResult::default();
+        if qty <= Qty::ZERO {
+            return SweepResult {
+                unfilled_qty: qty.max(Qty::ZERO),
+                ..SweepResult::default()
+            };
+        }
+
+        let iter: Box<dyn Iterator<Item = (&PriceTick, &u64)>> = match side {
+            Side::Bid => Box::new(self.asks.iter()),
+            Side::Ask => Box::new(self.bids.iter().rev()),
+        };
+
+        let mut remaining = qty;
+        let mut cost = Decimal::ZERO;
+        for (tick, level_qty) in iter {
+            let price = self.from_ticks(*tick);
+            if let Some(limit) = limit {
+                let acceptable = match side {
+                    Side::Bid => price <= limit,
+                    Side::Ask => price >= limit,
+                };
+                if !acceptable {
+                    break;
+                }
+            }
+            let available = qty_from_u64(*level_qty);
+            if available <= Qty::ZERO {
+                continue;
+            }
+            let take = remaining.min(available);
+            result.fills.push(SweepFill { price, qty: take });
+            result.filled_qty += take;
+            cost += price * take;
+            remaining -= take;
+            if remaining <= Qty::ZERO {
+                break;
+            }
+        }
+
+        result.unfilled_qty = remaining.max(Qty::ZERO);
+        if result.filled_qty > Qty::ZERO {
+            result.vwap = Some(cost / result.filled_qty);
+        }
+        result
+    }
+
     /// Snapshot for observability/resync.
     pub fn snapshot(&self, max_levels: usize) -> OrderBookSnapshot {
         OrderBookSnapshot {
@@ -476,6 +551,59 @@ mod tests {
         let mut b = book();
         b.apply_snapshot(&snapshot());
         assert!(b.vwap(Side::Ask, dec!(10_000.0)).is_none());
+    }
+
+    #[test]
+    fn sweep_walks_multiple_levels_and_returns_vwap() {
+        let mut b = book();
+        b.apply_snapshot(&snapshot());
+        // Bid aggressor lifts the first two ask levels: 1.5 @ 100.1, 0.5 @ 100.2.
+        let result = b.sweep(Side::Bid, dec!(2.0), Some(dec!(100.2)));
+        assert_eq!(result.fills.len(), 2);
+        assert_eq!(result.fills[0].price, dec!(100.1));
+        assert_eq!(result.fills[0].qty, dec!(1.5));
+        assert_eq!(result.fills[1].price, dec!(100.2));
+        assert_eq!(result.fills[1].qty, dec!(0.5));
+        assert_eq!(result.filled_qty, dec!(2.0));
+        assert_eq!(result.unfilled_qty, dec!(0.0));
+        // (1.5 * 100.1 + 0.5 * 100.2) / 2.0 = 100.125
+        assert_eq!(result.vwap, Some(dec!(100.125)));
+    }
+
+    #[test]
+    fn sweep_respects_limit_and_reports_unfilled() {
+        let mut b = book();
+        b.apply_snapshot(&snapshot());
+        // Only the 100.1 ask level is within the 100.1 limit.
+        let result = b.sweep(Side::Bid, dec!(3.0), Some(dec!(100.1)));
+        assert_eq!(result.fills.len(), 1);
+        assert_eq!(result.filled_qty, dec!(1.5));
+        assert_eq!(result.unfilled_qty, dec!(1.5));
+        assert_eq!(result.vwap, Some(dec!(100.1)));
+    }
+
+    #[test]
+    fn sweep_ask_side_walks_bids_downward() {
+        let mut b = book();
+        b.apply_snapshot(&snapshot());
+        let result = b.sweep(Side::Ask, dec!(2.5), None);
+        assert_eq!(result.fills.len(), 2);
+        assert_eq!(result.fills[0].price, dec!(100.0));
+        assert_eq!(result.fills[0].qty, dec!(1.0));
+        assert_eq!(result.fills[1].price, dec!(99.9));
+        assert_eq!(result.fills[1].qty, dec!(1.5));
+        assert_eq!(result.filled_qty, dec!(2.5));
+        assert_eq!(result.vwap, Some(dec!(99.94)));
+    }
+
+    #[test]
+    fn sweep_with_empty_or_non_positive_qty_fills_nothing() {
+        let mut b = book();
+        b.apply_snapshot(&snapshot());
+        let result = b.sweep(Side::Bid, dec!(0.0), None);
+        assert!(result.fills.is_empty());
+        assert_eq!(result.vwap, None);
+        assert_eq!(result.unfilled_qty, dec!(0.0));
     }
 
     #[test]

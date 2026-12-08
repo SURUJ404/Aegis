@@ -76,6 +76,49 @@ struct PaperOrder {
     resting: bool,
 }
 
+/// Aggregate execution-quality scorecard for a paper venue.
+///
+/// Kept alongside the raw fill counter so backtests and the dashboard can
+/// report realised VWAP, maker/taker mix and total fees without replaying the
+/// event stream.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FillScorecard {
+    pub fills: u64,
+    pub maker_fills: u64,
+    pub taker_fills: u64,
+    pub filled_qty: Qty,
+    /// Quote-currency notional traded across all fills.
+    pub notional: Amount,
+    /// Net fees paid (maker rebates are negative).
+    pub fees: Amount,
+}
+
+impl FillScorecard {
+    pub fn record(&mut self, price: Price, qty: Qty, fee: Amount, taker: bool) {
+        if qty <= Qty::ZERO {
+            return;
+        }
+        self.fills += 1;
+        if taker {
+            self.taker_fills += 1;
+        } else {
+            self.maker_fills += 1;
+        }
+        self.filled_qty += qty;
+        self.notional += price * qty;
+        self.fees += fee;
+    }
+
+    /// Volume-weighted average fill price; `None` before the first fill.
+    pub fn vwap(&self) -> Option<Price> {
+        if self.filled_qty <= Qty::ZERO {
+            None
+        } else {
+            Some(self.notional / self.filled_qty)
+        }
+    }
+}
+
 /// The paper execution venue.
 pub struct PaperExecutionVenue {
     venue: Exchange,
@@ -88,6 +131,7 @@ pub struct PaperExecutionVenue {
     prices: Mutex<Option<PriceProvider>>,
     fills: AtomicU64,
     rejects: AtomicU64,
+    scorecard: Mutex<FillScorecard>,
     publish: bool,
 }
 
@@ -121,6 +165,7 @@ impl PaperExecutionVenue {
             prices: Mutex::new(None),
             fills: AtomicU64::new(0),
             rejects: AtomicU64::new(0),
+            scorecard: Mutex::new(FillScorecard::default()),
             publish: true,
         }
     }
@@ -172,6 +217,11 @@ impl PaperExecutionVenue {
         )
     }
 
+    /// Snapshot of aggregate fill quality (VWAP, maker/taker mix, fees).
+    pub fn scorecard(&self) -> FillScorecard {
+        self.scorecard.lock().clone()
+    }
+
     /// Report a fill against a working order. Used by the paper exchange to
     /// match resting orders against the simulated book. Returns the resulting
     /// fill event for synchronous consumers (backtests).
@@ -212,6 +262,7 @@ impl PaperExecutionVenue {
                 po.resting = false;
             }
             self.fills.fetch_add(1, AtomicOrdering::Relaxed);
+            self.scorecard.lock().record(price, qty, fee, taker);
             self.apply_fill_to_position(&symbol, po.order.side, price, qty, fee);
             let side = po.order.side;
             if self.publish {
@@ -352,6 +403,9 @@ impl ExecutionVenue for PaperExecutionVenue {
             )?;
             let fill = OrderStateMachine::to_fill_event(&execution);
             self.fills.fetch_add(1, AtomicOrdering::Relaxed);
+            self.scorecard
+                .lock()
+                .record(fill_price, fill_qty, fee, true);
             if self.publish {
                 let _ = self.bus.execution().try_publish(ExecutionEvent::Fill(fill));
             }
@@ -569,6 +623,41 @@ mod tests {
         ));
         let err = venue.place_order(&o).await.unwrap_err();
         assert!(matches!(err, VenueError::Rejected(_)));
+    }
+
+    #[tokio::test]
+    async fn scorecard_tracks_partial_fill_vwap() {
+        let bus = Arc::new(EventBus::new());
+        let venue = PaperExecutionVenue::with_seed(Exchange::Paper, cfg(), bus.clone(), 1, false);
+        let o = approved(Order::new(
+            Exchange::Paper,
+            Symbol("BTC-USDT".into()),
+            Side::Bid,
+            OrderType::Limit,
+            Some(dec!(100.0)),
+            dec!(0.1),
+        ));
+        let id = o.order_id();
+        venue.place_order(&o).await.unwrap();
+
+        assert_eq!(venue.scorecard(), FillScorecard::default());
+        venue
+            .report_fill(id, dec!(99.0), dec!(0.04), true)
+            .await
+            .unwrap();
+        venue
+            .report_fill(id, dec!(101.0), dec!(0.06), false)
+            .await
+            .unwrap();
+
+        // (99 * 0.04 + 101 * 0.06) / 0.1 = 100.2
+        let card = venue.scorecard();
+        assert_eq!(card.fills, 2);
+        assert_eq!(card.taker_fills, 1);
+        assert_eq!(card.maker_fills, 1);
+        assert_eq!(card.filled_qty, dec!(0.1));
+        assert_eq!(card.notional, dec!(10.02));
+        assert_eq!(card.vwap(), Some(dec!(100.2)));
     }
 
     #[tokio::test]

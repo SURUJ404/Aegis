@@ -107,52 +107,70 @@ impl PaperExchange {
             if order.status.is_terminal() {
                 continue;
             }
-            let (best_bid, best_ask) = {
-                let b = self.book.read();
-                match (b.best_bid(), b.best_ask()) {
-                    (Some(bid), Some(ask)) => (bid, ask),
-                    _ => continue,
-                }
-            };
             let Some(limit) = order.price else {
                 continue;
             };
-            let crossed = match order.side {
-                Side::Bid => best_ask <= limit,
-                Side::Ask => best_bid >= limit,
-            };
-            if !crossed {
-                continue;
-            }
 
-            // Queue position: only a fraction of the order is at the front.
-            let effective_qty = order.quantity
-                * Decimal::from_f64_retain(self.cfg.queue_position.clamp(0.0, 1.0))
-                    .unwrap_or_default();
-            if effective_qty <= Qty::ZERO {
-                continue;
-            }
-
-            let fill_qty = {
-                let mut rng = self.rng.lock();
-                if rng.gen::<f64>() > self.cfg.fill_fraction {
+            // Decide how much this sweep is allowed to take, then walk the
+            // book level by level so fills land at real depth prices instead
+            // of always at the order's limit.
+            let sweep = {
+                let book = self.book.read();
+                let (Some(best_bid), Some(best_ask)) = (book.best_bid(), book.best_ask()) else {
+                    continue;
+                };
+                let crossed = match order.side {
+                    Side::Bid => best_ask <= limit,
+                    Side::Ask => best_bid >= limit,
+                };
+                if !crossed {
                     continue;
                 }
-                if rng.gen::<f64>() < self.cfg.partial_fill_prob {
-                    let frac = self.cfg.partial_fill_fraction.clamp(0.0, 1.0);
-                    effective_qty * Decimal::from_f64_retain(frac).unwrap_or_default()
-                } else {
-                    effective_qty
+
+                // Queue position: only a fraction of the order is at the front.
+                let effective_qty = order.quantity
+                    * Decimal::from_f64_retain(self.cfg.queue_position.clamp(0.0, 1.0))
+                        .unwrap_or_default();
+                if effective_qty <= Qty::ZERO {
+                    continue;
                 }
+
+                let fill_qty = {
+                    let mut rng = self.rng.lock();
+                    if rng.gen::<f64>() > self.cfg.fill_fraction {
+                        continue;
+                    }
+                    if rng.gen::<f64>() < self.cfg.partial_fill_prob {
+                        let frac = self.cfg.partial_fill_fraction.clamp(0.0, 1.0);
+                        effective_qty * Decimal::from_f64_retain(frac).unwrap_or_default()
+                    } else {
+                        effective_qty
+                    }
+                };
+
+                // Never fill more than the remaining unfilled quantity.
+                let remaining = (order.quantity - order.filled_quantity).max(Qty::ZERO);
+                let target = fill_qty.min(remaining);
+                if target <= Qty::ZERO {
+                    continue;
+                }
+                book.sweep(order.side, target, Some(limit))
             };
 
-            // Never fill more than the remaining unfilled quantity.
-            let remaining = (order.quantity - order.filled_quantity).max(Qty::ZERO);
-            let fill_qty = fill_qty.min(remaining);
-            if fill_qty <= Qty::ZERO {
+            if sweep.fills.is_empty() {
                 continue;
             }
-            self.ven.report_fill(id, limit, fill_qty, false).await?;
+            // A fill better than the resting limit is liquidity-taking; a fill
+            // exactly at the limit is the order being made.
+            for fill in sweep.fills {
+                let taker = match order.side {
+                    Side::Bid => fill.price < limit,
+                    Side::Ask => fill.price > limit,
+                };
+                self.ven
+                    .report_fill(id, fill.price, fill.qty, taker)
+                    .await?;
+            }
             self.matched += 1;
         }
         Ok(())
@@ -344,6 +362,89 @@ mod tests {
         let status = ven.get_order_status(o.order_id()).await.unwrap();
         assert_eq!(status, lq_types::OrderStatus::Acknowledged);
         assert_eq!(ex.matched(), 0);
+    }
+
+    #[tokio::test]
+    async fn sweep_fills_multiple_levels_at_book_prices() {
+        let bus = Arc::new(EventBus::new());
+        let cfg = PaperSimConfig {
+            fill_fraction: 1.0,
+            partial_fill_prob: 0.0,
+            queue_position: 1.0,
+            ..PaperSimConfig::default()
+        };
+        let (ven, mut ex) = PaperMarketBuilder::new(cfg).with_seed(4).build(
+            Exchange::Paper,
+            Symbol("BTC-USDT".into()),
+            spec(),
+            bus,
+        );
+        ex.on_market_event(&snapshot(&Symbol("BTC-USDT".into())))
+            .await
+            .unwrap();
+
+        // 17 units cross both ask levels: 10 @ 100.2 and 7 @ 100.4.
+        let o = approved(Order::new(
+            Exchange::Paper,
+            Symbol("BTC-USDT".into()),
+            Side::Bid,
+            OrderType::Limit,
+            Some(dec!(100.7)),
+            dec!(17.0),
+        ));
+        let id = o.order_id();
+        ven.place_order(&o).await.unwrap();
+        ex.on_market_event(&snapshot(&Symbol("BTC-USDT".into())))
+            .await
+            .unwrap();
+
+        let snapshot = ven.order_snapshot(id).unwrap();
+        assert_eq!(snapshot.status, lq_types::OrderStatus::Filled);
+        assert_eq!(snapshot.filled_quantity, dec!(17.0));
+        // (10 * 100.2 + 7 * 100.4) / 17 = 100.3176...
+        let expected = (dec!(10.0) * dec!(100.2) + dec!(7.0) * dec!(100.4)) / dec!(17.0);
+        assert_eq!(snapshot.avg_fill_price, Some(expected));
+        assert_eq!(ex.matched(), 1);
+    }
+
+    #[tokio::test]
+    async fn sweep_stops_at_limit() {
+        let bus = Arc::new(EventBus::new());
+        let cfg = PaperSimConfig {
+            fill_fraction: 1.0,
+            partial_fill_prob: 0.0,
+            queue_position: 1.0,
+            ..PaperSimConfig::default()
+        };
+        let (ven, mut ex) = PaperMarketBuilder::new(cfg).with_seed(5).build(
+            Exchange::Paper,
+            Symbol("BTC-USDT".into()),
+            spec(),
+            bus,
+        );
+        ex.on_market_event(&snapshot(&Symbol("BTC-USDT".into())))
+            .await
+            .unwrap();
+
+        // Limit 100.2 only reaches the first ask level (10 units).
+        let o = approved(Order::new(
+            Exchange::Paper,
+            Symbol("BTC-USDT".into()),
+            Side::Bid,
+            OrderType::Limit,
+            Some(dec!(100.2)),
+            dec!(15.0),
+        ));
+        let id = o.order_id();
+        ven.place_order(&o).await.unwrap();
+        ex.on_market_event(&snapshot(&Symbol("BTC-USDT".into())))
+            .await
+            .unwrap();
+
+        let snapshot = ven.order_snapshot(id).unwrap();
+        assert_eq!(snapshot.status, lq_types::OrderStatus::PartiallyFilled);
+        assert_eq!(snapshot.filled_quantity, dec!(10.0));
+        assert_eq!(snapshot.avg_fill_price, Some(dec!(100.2)));
     }
 
     #[tokio::test]

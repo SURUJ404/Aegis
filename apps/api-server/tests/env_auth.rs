@@ -70,7 +70,14 @@ fn http_status(port: u16, path: &str, bearer: Option<&str>) -> u16 {
 #[test]
 fn api_bind_env_is_honored_without_config_file() {
     let port = base_port() + 1;
-    let mut srv = start(port, &[("API_BIND", format!("127.0.0.1:{port}"))], &[]);
+    let mut srv = start(
+        port,
+        &[
+            ("API_BIND", format!("127.0.0.1:{port}")),
+            ("API_TOKEN", "api-bind-test-token".to_string()),
+        ],
+        &[],
+    );
     wait_for_bind(&mut srv, port);
     assert_eq!(http_status(port, "/healthz", None), 200);
 }

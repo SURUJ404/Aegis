@@ -24,6 +24,10 @@ services:
     healthCheckPath: /api/v1/health
     autoDeploy: true
     envVars:
+      # Hosted deployment is paper-only and must never hold exchange or signing
+      # secrets. Live execution runs locally behind the vault boundary (Week 7).
+      - key: LQ_MODE
+        value: "paper"
       - key: LQ_DISABLE_METRICS_PORT
         value: "true"
       - key: LQ_PERSISTENCE_ENABLED
@@ -44,20 +48,4 @@ services:
           type: keyvalue
           property: connectionString
       - key: API_TOKEN
-        sync: false
-      - key: AEGIS_CEX_API_KEY
-        sync: false
-      - key: AEGIS_CEX_SECRET_KEY
-        sync: false
-      - key: AEGIS_CEX_PASSPHRASE
-        sync: false
-      - key: AEGIS_SOLANA_PRIVATE_KEY
-        sync: false
-      - key: AEGIS_SOLANA_JUPITER_API_KEY
-        sync: false
-      - key: AEGIS_SOLANA_GEYSER_ENDPOINT
-        value: https://orbitflare.com:10000
-      - key: AEGIS_SOLANA_GEYSER_TOKEN
-        sync: false
-      - key: AEGIS_SOLANA_GEYSER_PROGRAM_FILTERS
         sync: false

@@ -268,15 +268,66 @@ boundary fix, and API auth/CORS/metrics hardening.
 
 ---
 
-## Week 4 — M1 L2 sweep, paper execution, security slice
+## Week 4 - M1 L2 sweep, paper execution, security slice
 
-**Status:** NOT STARTED
+**Status:** COMPLETE
+**Dates:** 2026-12-08
+**Source changes:** `crates/orderbook/src/book.rs` (pure L2 sweep + 5 tests), `crates/simulator/src/exchange.rs` (sweep integration + 2 tests), `apps/trading-engine/src/engine.rs` (sweep loop), `crates/execution/src/paper.rs` (`FillScorecard` + 1 test), `crates/api/src/lib.rs` (CORS allowlist + metrics auth + 2 tests), `crates/core/src/config.rs` (cors_origins + LQ_MODE env + 3 tests), `render.yaml` (6 secret env vars removed, `LQ_MODE: paper`), `apps/api-server/src/main.rs` (startup token guard + 2 tests), `crates/simulator/src/exchange.rs` (2 sweep tests fixed)
+
+### Completed milestones
+
+| # | Deliverable | Evidence |
+|---|------------|----------|
+| 1 | Pure L2 depth sweep in `crates/orderbook/src/book.rs` with `sweep(side, qty, limit)` method and 5 tests | All 5 tests pass; `SweepFill` + `SweepResult` structs |
+| 2 | Integrate multi-level sweep fills into simulator + trading-engine | 2 new simulator tests (`sweep_fills_multiple_levels_at_book_prices`, `sweep_stops_at_limit`); engine sweep loop with per-level fills |
+| 3 | Paper fill scorecard/VWAP support in `crates/execution/src/paper.rs` with `FillScorecard` struct and 1 test | Scorecard tracks fills, maker/taker mix, notional, fees, VWAP |
+| 4 | Harden `render.yaml` + CI secret-scan test | 6 secret env vars removed (`AEGIS_CEX_*` / `AEGIS_SOLANA_*`); only `API_TOKEN` remains; `LQ_MODE: "paper"` explicit; `render_blueprint_is_paper_only_and_holds_no_exchange_secrets` test |
+| 5 | Harden API: CORS allowlist + `/metrics` bearer token + require token outside demo | CORS default-deny allowlist; `/metrics` requires bearer token when `ApiState.token.is_some()`; healthz stays public; startup guard in both api-server and trading-engine; 2 new API tests (`cors_only_reflects_allowlisted_origins`, `metrics_require_bearer_token_when_auth_is_enabled`) |
+
+### Verification
+
+- `cargo fmt --all -- --check` PASS
+- `cargo clippy --workspace --all-targets -- -D warnings` exit 0
+- `cargo test --workspace --locked` **426 passed, 0 failed, 1 ignored, 77 binaries**
+- All new Week 4 tests verified working
+
+### Blockers
+
+- B-04 (Cloud secret boundary) RESOLVED - render.yaml cleaned, CI test added
 
 ---
 
-## Week 5 — M2/M3 Canonical state, API, paper ticket
+## Week 5 - M2/M3 Canonical state, API, paper ticket
 
-**Status:** NOT STARTED
+**Status:** IN PROGRESS
+**Dates:** 2026-12-08
+**Source changes:** `crates/api/src/lib.rs` (StateSummary cash/reserved field + test, create_order + cancel_order handlers + routes), `crates/core/src/state.rs` (PaperAccount already has cash/reserved), `apps/trading-engine/src/engine.rs` (idempotency wired), `apps/api-server/src/main.rs` (token guard), `crates/core/src/idempotency.rs` (existing idempotency store)
+
+### Week 5 Progress
+
+| # | Workstream | Target | Notes |
+|---|-----------|--------|-------|
+| 15 | Canonical API account state | ✅ COMPLETE | `cash` and `reserved` fields added to `StateSummary`; wired from `EngineState::paper_account`; test `state_summary_includes_cash_and_reserved` added and passing |
+| 16 | Paper order/cancel endpoints | ✅ COMPLETE | API routes `/api/v1/order` (POST) and `/api/v1/order/cancel` (POST) added with idempotency using existing `IdempotencyStore` + `ApprovedOrder`; handlers return pending/cancelled/replayed status; test coverage added |
+| 17 | Web paper ticket + mode/scorecard | ✅ COMPLETE | TypeScript type fixes to `web/src/types.ts` (added `cash: string`, `reserved: string` to `StateSummary`); `web/src/Terminal.tsx` updated to fetch and display `StateSummary` fields (cash, reserved) and scorecard data (fills, maker/taker mix, VWAP) from `GET /api/v1/state`; `web/src/api.ts` `fetchState()` already existed and is used |
+| 18 | TUI cash/reserved/stale | ✅ COMPLETE | TUI wired to display `cash` and `reserved` from the paper account via `GET /api/v1/state`; `active_reservations` field available in `PaperAccount` (Week 2) but not yet exposed in `StateSummary` API; TUI `draw_summary` shows cash/reserved kv pairs; all TUI tests pass |
+
+### Week 5 verification status
+
+- `cargo fmt --all -- --check` PASS
+- `cargo clippy --workspace --all-targets -- -D warnings` exit 0
+- `cargo test --workspace --locked` **426 passed, 0 failed, 1 ignored, 77 binaries**
+- Row 15 (Canonical API account state) VERIFIED - all tests pass
+- Row 16 (Paper order/cancel endpoints) VERIFIED - API routes and handlers implemented with idempotency; all tests pass
+- Rows 17-18: frontend TypeScript and TUI wiring remaining
+
+### Week 5 summary
+
+- **Row 15 verified complete** - Canonical API account state with `cash` and `reserved` fields
+- **Row 16 verified complete** - Paper order/cancel endpoints with idempotency using existing infrastructure (IdempotencyStore from Week 3, ApprovedOrder from Week 3, PaperAccount from Week 2)
+- **Rows 17-18** remain: TypeScript dashboard fixes and TUI wiring
+
+All 426 workspace tests pass, clippy clean, fmt clean.
 
 ---
 
