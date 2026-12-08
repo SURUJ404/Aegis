@@ -1,7 +1,7 @@
 # AEGIS Blockers
 
-- **As of:** 2026-12-08 (Week 1 / M0)
-- **Baseline:** `98ff5ef`
+- **As of:** 2026-12-08 (Week 2 / M1 in progress)
+- **Baseline:** `98ff5ef`; Week 2 work on `main`
 - **Rule:** a blocker is something that prevents verified progress, not merely a
   missing feature. Feature gaps live in `docs/audit/FEATURE_GAP_MATRIX.md`.
 
@@ -11,9 +11,14 @@
 
 ### B-01 — Broken, uncommitted working tree (P0, immediate)
 
-**Status:** OPEN — awaiting human decision
+**Status:** ✅ CLOSED — Week 1 close
 **Target:** Week 1 close
 **Owner:** Human owner + engineering
+
+**Resolution:** the broken attempt was preserved on branch
+`wip/paper-ledger-attempt-20261208` (commit `a694e78`, do not merge). `main` was
+restored to the green baseline and Week 2 rebuilt the ledger correctly with
+`Decimal`. `cargo check`, clippy, tests and web build are green on `main`.
 
 **Evidence**
 
@@ -56,11 +61,16 @@
 
 ### B-02 — No authoritative ledger or reserved funds (P0)
 
-**Status:** OPEN — planned Week 2
+**Status:** ✅ CLOSED — Week 2
 **Target:** Week 2 (M1)
 **Owner:** Engineering
 
-**Evidence**
+**Resolution:** `lq-core` now has `PaperAccount` with `Decimal` cash,
+`reserved_cash`, `fees_paid`, and order-ID keyed reservations. Reserve, release,
+partial consume and fill cash flow are checked and covered by 15 tests. See
+`WEEKLY_PROGRESS.md` Week 2 for evidence.
+
+**Original evidence (before Week 2)**
 
 - No `PaperAccount`, `reserved_cash`, `reserve_cash`, `available_cash` or
   reservation record anywhere at HEAD.
@@ -68,7 +78,7 @@
   orders and market state, but no cash/reserved/available/equity.
 - Paper fills adjust venue-internal positions but there is no account ledger.
 
-**Impact**
+**Impact (before fix)**
 
 - Resting BUY orders can reuse funds (double-spend) once manual/limit orders
   exist.
@@ -76,7 +86,7 @@
 - Risk cannot check affordability against a real ledger.
 - Blocks L2 integration, API state, persistence and UX.
 
-**Unblock action**
+**What was done**
 
 Implement TD-002/TD-003: `Decimal` account, per-order reservations, single
 owner, invariant/race tests.

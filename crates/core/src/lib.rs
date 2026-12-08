@@ -20,4 +20,6 @@ pub use models::{
     OrderBookLevel, OrderBookSnapshot, Position, Quote, QuoteIntent, QuoteLeg, StrategyDecision,
     StrategySignal, Trade,
 };
-pub use state::EngineState;
+pub use state::{
+    EngineState, LedgerError, PaperAccount, PaperAccountSnapshot, Reservation, ReservationStatus,
+};

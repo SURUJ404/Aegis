@@ -8,6 +8,11 @@
 - Working-tree-only attempts are marked **BROKEN (WT)** and are not counted as
   progress toward any milestone.
 
+> This matrix is the **Week 1 snapshot at `98ff5ef`**. Week 2 subsequently
+> implemented the authoritative `Decimal` ledger and order-ID reservations; live
+> status is tracked in `docs/roadmap/IMPLEMENTATION_STATUS.md`, not by rewriting
+> this audit snapshot.
+
 Columns:
 - **Evidence** = exact path/symbol inspected at HEAD.
 - **Acceptance** = the evidence that will move the row to PRESENT.

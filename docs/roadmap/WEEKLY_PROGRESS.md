@@ -1,10 +1,11 @@
 # AEGIS Weekly Progress Log
 
 - **Last updated:** 2026-12-08
-- **Baseline commit:** `98ff5ef`
-- **Current milestone:** M0 — Audit and baseline
-- **Overall status:** Week 1 complete; implementation not started; working tree
-  broken and awaiting disposition.
+- **Baseline commit:** `98ff5ef` (Week 1 audit), `ff91691` (Week 1 docs)
+- **Current milestone:** M1 — Trading core (ledger foundation complete)
+- **Overall status:** Week 1 closed. Week 2 ledger foundation complete and verified.
+  Dirty working tree preserved on `wip/paper-ledger-attempt-20261208`; `main`
+  restored to a green baseline.
 
 ---
 
@@ -93,15 +94,15 @@ See `docs/roadmap/BLOCKERS.md` for details.
 
 ### Decisions requested from the human owner
 
-1. **How to handle the dirty working tree** (B-01). Recommended: preserve the
-   work on a named branch/stash, restore `main` to `98ff5ef`, then re-implement
-   the ledger correctly in Week 2. Do not commit as-is.
+1. **How to handle the dirty working tree** (B-01). **RESOLVED:** the work was
+   preserved on branch `wip/paper-ledger-attempt-20261208` (commit `a694e78`);
+   `main` was restored to the green baseline. Do not merge that branch.
 2. Approve the 12-week scope, including the explicit deferral of live CEX,
-   mainnet Solana approval, and advanced algos.
+   mainnet Solana approval, and advanced algos. **Approved for execution.**
 3. Confirm the cloud deployment is paper-only until the vault/signing work is
-   complete (SECURITY F-01).
+   complete (SECURITY F-01). **Accepted as a constraint; fix scheduled Week 4.**
 4. Defer or confirm launch geography, identity provider, pricing and sync scope
-   (needed by Week 9).
+   (needed by Week 9). **Deferred.**
 
 ### Next week (Week 2) plan — pending approval
 
@@ -124,9 +125,66 @@ See `docs/roadmap/BLOCKERS.md` for details.
 
 ## Week 2 — M1 Ledger foundation
 
-**Status:** NOT STARTED (awaiting B-01 decision)
+**Status:** ✅ COMPLETE
+**Dates:** 2026-12-08
+**Source changes:** `crates/core/src/state.rs`, `crates/core/src/lib.rs`
 
-_To be filled in during execution. Do not mark complete without test evidence._
+### Objective
+
+Introduce the authoritative `Decimal` account and per-order reservations without
+using f64 and without touching live execution.
+
+### Completed
+
+- [x] Preserved the broken working tree on `wip/paper-ledger-attempt-20261208`
+  (commit `a694e78`) and restored `main` to the green baseline.
+- [x] Added `PaperAccount` with `initial_balance`, `cash`, `reserved_cash`,
+  `fees_paid`, and order-ID keyed reservations.
+- [x] Added `Reservation` / `ReservationStatus`.
+- [x] Added checked `reserve_cash`, `release_reserved_cash`,
+  `consume_reserved_cash`, and `apply_fill`.
+- [x] Added `available_cash()`, `active_reservations()`, and `reserved_total()`
+  invariant helper.
+- [x] Added `PaperAccountSnapshot` for API/UI consumers.
+- [x] Wired the account and demo flag into `EngineState` with
+  `seed_paper_account`, `paper_account_snapshot`, `is_demo_mode`,
+  `set_demo_mode`.
+- [x] Exported the ledger types from `lq-core`.
+- [x] Added 15 ledger tests, including concurrency, duplicate release, partial
+  fill, invalid amounts and overflow.
+
+### Evidence
+
+| Command | Result |
+|---|---|
+| `cargo fmt --all -- --check` | PASS |
+| `cargo clippy --workspace --all-targets -- -D warnings` | PASS (exit 0) |
+| `cargo test -p lq-core` | 30 passed, 0 failed, 1 ignored doc-test |
+| `cargo test --workspace --locked` | **414 passed, 0 failed, 1 ignored, 77 binaries** |
+| `web && npm run build` | PASS |
+
+### Invariants now covered by tests
+
+- `reserved_cash == sum(active reservation.remaining)`.
+- Exact available balance can be reserved; one quote atom more fails.
+- Duplicate reserve is rejected; duplicate release is harmless.
+- Partial consume reduces reserve; remaining release returns the excess.
+- Full consume marks the reservation `Consumed`.
+- Concurrent BUY reservations cannot overdraw.
+- Zero/negative amounts fail closed.
+- BUY fill cannot overspend cash; SELL overflow fails safely.
+
+### Live-trading impact
+
+- No live path changed.
+- No exchange/Solana adapter touched.
+- Live trading remains disabled by default.
+
+### Next week (Week 3)
+
+Unified pre-trade risk gate (`ApprovedOrder` capability), stale/crossed market
+rejection before dispatch, `RiskApproved`/`Failed`/`Unknown` order states, and
+idempotency keys.
 
 ---
 

@@ -1,7 +1,8 @@
 # AEGIS Implementation Status
 
-- **As of:** 2026-12-08 (Week 1 / M0)
-- **Baseline commit:** `98ff5ef`
+- **As of:** 2026-12-08 (Week 2 / M1 in progress)
+- **Baseline commit:** `98ff5ef`; Week 1 docs `ff91691`; WIP attempt preserved on
+  `wip/paper-ledger-attempt-20261208` (`a694e78`, do not merge)
 - **Rule:** a workstream is **COMPLETE** only when code, tests, docs and runtime
   evidence agree. Audit completion does not imply feature completion.
 
@@ -26,10 +27,10 @@
 |---|---|---|---|---|---|
 | 1 | Repository audit and baseline | **COMPLETE** | `docs/audit/*`; baseline logs | Await review | W1 |
 | 2 | Roadmap and PM artifacts | **COMPLETE** | `docs/roadmap/*` | Await approval | W1 |
-| 3 | Dirty working tree disposition | **BLOCKED** | `cargo check` E0432; web TS2305 | Human decision (B-01) | W1 close |
-| 4 | Authoritative ledger / reserved cash | **NOT STARTED** | No `PaperAccount` at HEAD | Implement with `Decimal` | W2 |
-| 5 | Per-order reservations | **NOT STARTED** | No reservation record | Implement reserve/release/consume | W2 |
-| 6 | Ledger invariant/race tests | **NOT STARTED** | No ledger | Add property + concurrency tests | W2 |
+| 3 | Dirty working tree disposition | **COMPLETE** | Broken attempt preserved on `wip/paper-ledger-attempt-20261208`; `main` green | Keep WIP branch unmerged | W1 |
+| 4 | Authoritative ledger / reserved cash | **COMPLETE** | `lq-core::PaperAccount` with `Decimal` cash/reserved/fees | Integrate with paper venue (W4) | W2 |
+| 5 | Per-order reservations | **COMPLETE** | `Reservation` keyed by order id; reserve/release/consume | Integrate with L2 fills (W4) | W2 |
+| 6 | Ledger invariant/race tests | **COMPLETE** | 15 tests incl. concurrency/partial/overflow; 414 workspace tests pass | Extend with L2 integration tests | W2 |
 | 7 | Unified risk gate / capability | **NOT STARTED** | `validate_order_at` is callable, not mandatory | Add `ApprovedOrder` + chokepoint | W3 |
 | 8 | Stale/crossed book on order path | **NOT STARTED** | `check_market` unused by dispatch | Call gate before dispatch | W3 |
 | 9 | Order lifecycle `Unknown`/`Failed` | **NOT STARTED** | Status enum lacks both | Extend state machine + reconciliation | W3 |
@@ -77,13 +78,27 @@
 | Working-tree `cargo check` | **FAIL** — E0432 | `baseline_worktree_check.log` |
 | Working-tree web build | **FAIL** — TS2305 | `baseline_worktree_web.log` |
 
-**Do not report the working tree as green.** Baseline = `98ff5ef` only.
+**Report `main` only.** The WIP branch is preserved for reference and does not
+compile; do not merge or use it as a baseline.
+
+### Week 2 verification (ledger)
+
+| Check | Result | Evidence |
+|---|---|---|
+| `cargo fmt --all -- --check` | PASS | command output |
+| `cargo clippy --workspace --all-targets -- -D warnings` | PASS (exit 0) | command output |
+| `cargo test -p lq-core` | 30 passed, 0 failed, 1 ignored | command output |
+| `cargo test --workspace --locked` | **414 passed, 0 failed, 1 ignored, 77 binaries** | `week2_test.log` |
+| `web && npm run build` | PASS | command output |
+| Live path changed | No | diff scope: `crates/core` only |
 
 ---
 
 ## 4. Claims we may make
 
 - The committed baseline builds, lints and tests cleanly.
+- The repository now has an authoritative `Decimal` paper account with per-order
+  cash reservations and invariant tests.
 - The repository contains a real paper/backtest engine, L2 book, risk library,
   WAL, Postgres persistence, API, web dashboard and TUI.
 - Live CEX is not implemented; Solana live is narrowly gated and not
@@ -93,12 +108,14 @@
 ## 5. Claims we must NOT make
 
 - "The repo is production-ready."
-- "Reserved cash / ledger is implemented." (It is not.)
-- "Every order passes one risk gate." (It does not.)
-- "Paper fills simulate L2 depth." (They do not.)
-- "Cloud deployment is secure for live trading." (Secrets are declared there.)
+- "The whole M1 trading core is complete." (Ledger is done; risk gate, lifecycle
+  and L2 sweep remain.)
+- "Every order passes one risk gate." (It does not yet.)
+- "Paper fills simulate L2 depth." (They do not yet.)
+- "Cloud deployment is secure for live trading." (Secrets are still declared there.)
 - "Subscriptions/billing exist." (They do not.)
-- "The current working tree passes checks." (It does not.)
+- "The current working tree passes checks." (It does — but the WIP branch does
+  not and must not be merged.)
 
 ---
 
@@ -106,8 +123,8 @@
 
 | Milestone | Status |
 |---|---|
-| M0 Audit | **COMPLETE** (pending owner review) |
-| M1 Trading core | NOT STARTED |
+| M0 Audit | **COMPLETE** |
+| M1 Trading core | **IN PROGRESS** — ledger + reservations complete; risk/lifecycle/L2 pending |
 | M2 Local reliability/signing | NOT STARTED |
 | M3 Trader UX | NOT STARTED |
 | M4 Cloud account | NOT STARTED |

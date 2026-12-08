@@ -12,6 +12,12 @@
 > source at `98ff5ef`, not from README claims or prior docs. Where the working tree
 > differs, the difference is recorded separately as **BROKEN**.
 
+> **Post-audit disposition (Week 1 close):** the broken dirty tree was preserved
+> unchanged on branch `wip/paper-ledger-attempt-20261208` (`a694e78`, do not
+> merge). `main` was restored to the green baseline and Week 2 rebuilt the ledger
+> with `Decimal`. The broken-tree findings below document the Week 1 starting
+> state and remain historically accurate.
+
 ---
 
 ## 1. Executive summary

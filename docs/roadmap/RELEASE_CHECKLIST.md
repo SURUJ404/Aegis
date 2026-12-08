@@ -17,10 +17,12 @@
 | Baseline clippy (`-D warnings`) | ✅ PASS | `baseline_clippy_head.log` |
 | Baseline tests | ✅ PASS — 399/0/1, 77 binaries | `baseline_test_head.log` |
 | Baseline web build | ✅ PASS | `baseline_web_head.log` |
-| Working-tree build | ❌ FAIL — E0432 | `baseline_worktree_check.log` |
-| Working-tree web build | ❌ FAIL — TS2305 | `baseline_worktree_web.log` |
+| Week 2 ledger tests | ✅ PASS — 414/0/1 workspace | `week2_test.log` |
+| `main` working tree | ✅ CLEAN / GREEN | `cargo check`, clippy, tests, web |
+| WIP branch `wip/paper-ledger-attempt-20261208` | ❌ BROKEN — do not merge | `baseline_worktree_check.log` |
 | Week 1 audit docs | ✅ COMPLETE | `docs/audit/*` |
 | Week 1 roadmap docs | ✅ COMPLETE | `docs/roadmap/*` |
+| Week 2 ledger | ✅ COMPLETE | `crates/core/src/state.rs` |
 | Live trading | ⛔ DISABLED | design + flags |
 
 **Verdict:** Week 1 audit deliverable is complete. **No release is approved.**
@@ -63,8 +65,8 @@ Run from a clean branch; paste results into the weekly progress entry.
 
 ### M1 — Trading core
 
-- [ ] Ledger with `Decimal`, reservations by order ID
-- [ ] Invariant tests: exact balance, over-reservation, duplicate release,
+- [x] Ledger with `Decimal`, reservations by order ID
+- [x] Invariant tests: exact balance, over-reservation, duplicate release,
   partial fill, cancel/fill race, overflow/negative
 - [ ] `ApprovedOrder` capability; no venue call without it
 - [ ] Stale/crossed market rejected before dispatch
