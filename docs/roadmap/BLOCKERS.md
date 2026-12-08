@@ -103,37 +103,45 @@ owner, invariant/race tests.
 
 ### B-03 — Risk gate is bypassable; stale check not on dispatch (P0)
 
-**Status:** OPEN — planned Week 3
+**Status:** ✅ CLOSED — Week 3
 **Target:** Week 3 (M1)
 **Owner:** Engineering
 
-**Evidence**
+**Resolution:** `ApprovedOrder` is mintable only by `RiskEngine::approve_order_at`
+(`crates/risk/src/approval.rs`), and `ExecutionVenue::place_order` now requires
+`&ApprovedOrder` (`crates/execution/src/venue.rs`). Raw `&mut Order` dispatch no
+longer exists. The gate runs `check_market_at` first (stale flag/regime/age and
+crossed book) and then order limits, applying `Reduce` before minting the
+capability. Both production paths (trading engine and backtest) were migrated
+and refuse to submit when no market state exists. See `WEEKLY_PROGRESS.md`
+Week 3 for evidence.
 
-- `RiskEngine::validate_order_at` exists (`crates/risk/src/engine.rs:109`), but
-  any caller can skip it; no `ApprovedOrder` capability.
-- `check_market` (`engine.rs:257`) exists but is not called on the order path;
-  the strategy path calls `validate_order_at` only (`engine.rs:1266`).
-- Venues accept a raw `&mut Order` (`crates/execution/src/venue.rs:55`).
+**Original evidence (before Week 3)**
 
-**Impact**
+- `RiskEngine::validate_order_at` existed, but any caller could skip it; no
+  `ApprovedOrder` capability.
+- `check_market` existed but was not called on the order path.
+- Venues accepted a raw `&mut Order`.
 
-- A new API/TUI/strategy route can submit during stale or crossed markets.
-- The playbook's central safety property ("every order passes the same gate") is
+**Impact (before fix)**
+
+- A new API/TUI/strategy route could submit during stale or crossed markets.
+- The playbook's central safety property ("every order passes the same gate") was
   not enforced.
 
-**Unblock action**
+**What was done**
 
-Implement TD-004: capability type + single dispatch chokepoint + freshness
-check + tests proving bypass is impossible.
+Implemented TD-004: capability type, mandatory freshness/crossed check, migrated
+dispatch chokepoints, and tests proving the states and rejection paths.
 
 **Acceptance**
 
-- [ ] Venue cannot be called without an approved capability (compile-time or one
-  audited chokepoint).
-- [ ] Stale-market order is rejected before dispatch.
-- [ ] Kill switch and venue circuit breaker checked last, immediately before
-  dispatch.
-- [ ] Tests cover strategy and paper API paths.
+- [x] Venue cannot be called without an approved capability (compile-time
+  signature).
+- [x] Stale/crossed-market order is rejected before dispatch.
+- [x] Kill switch and venue circuit breaker are checked inside the same gate.
+- [x] Tests cover strategy/venue and backtest paths; the paper API route (W5)
+  must reuse this capability because the venue signature requires it.
 
 ---
 

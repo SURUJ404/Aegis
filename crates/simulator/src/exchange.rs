@@ -236,6 +236,43 @@ mod tests {
         })
     }
 
+    fn approved(order: Order) -> lq_execution::ApprovedOrder {
+        let cfg = lq_core::config::RiskConfig {
+            max_position_qty: dec!(1_000_000),
+            max_order_qty: dec!(1_000_000),
+            max_notional: dec!(1_000_000_000),
+            max_exposure_per_venue: dec!(1_000_000_000),
+            max_order_rate_per_sec: 1_000_000.0,
+            ..Default::default()
+        };
+        let risk = lq_risk::RiskEngine::new(cfg, lq_core::state::EngineState::new());
+        let market = lq_core::models::MarketState {
+            venue: order.venue,
+            symbol: order.symbol.clone(),
+            event_ts: TimestampMs::now(),
+            best_bid: dec!(99.8),
+            best_ask: dec!(100.2),
+            mid: dec!(100.0),
+            spread: dec!(0.4),
+            spread_bps: 40.0,
+            orderbook_imbalance: 0.0,
+            microprice: dec!(100.0),
+            vwap: dec!(100.0),
+            depth_bid: dec!(10.0),
+            depth_ask: dec!(10.0),
+            num_bid_levels: 2,
+            num_ask_levels: 2,
+            buy_volume: dec!(0.0),
+            sell_volume: dec!(0.0),
+            trade_intensity: 0.0,
+            realized_volatility: 0.0,
+            price_impact_estimate: 0.0,
+            regime: lq_core::models::MarketRegime::Normal,
+            stale: false,
+        };
+        risk.approve_order(order, &market).unwrap()
+    }
+
     #[tokio::test]
     async fn crossed_bid_fills() {
         let bus = Arc::new(EventBus::new());
@@ -256,20 +293,20 @@ mod tests {
             .unwrap();
 
         // Rest a bid at 100.3: above the 100.2 ask → immediately crossed.
-        let mut o = Order::new(
+        let o = approved(Order::new(
             Exchange::Paper,
             Symbol("BTC-USDT".into()),
             Side::Bid,
             OrderType::Limit,
             Some(dec!(100.3)),
             dec!(1.0),
-        );
-        ven.place_order(&mut o).await.unwrap();
+        ));
+        ven.place_order(&o).await.unwrap();
         ex.on_market_event(&snapshot(&Symbol("BTC-USDT".into())))
             .await
             .unwrap();
 
-        let status = ven.get_order_status(o.order_id).await.unwrap();
+        let status = ven.get_order_status(o.order_id()).await.unwrap();
         assert_eq!(status, lq_types::OrderStatus::Filled);
         assert_eq!(ex.matched(), 1);
     }
@@ -291,20 +328,20 @@ mod tests {
             .await
             .unwrap();
 
-        let mut o = Order::new(
+        let o = approved(Order::new(
             Exchange::Paper,
             Symbol("BTC-USDT".into()),
             Side::Bid,
             OrderType::Limit,
             Some(dec!(99.0)),
             dec!(1.0),
-        );
-        ven.place_order(&mut o).await.unwrap();
+        ));
+        ven.place_order(&o).await.unwrap();
         ex.on_market_event(&snapshot(&Symbol("BTC-USDT".into())))
             .await
             .unwrap();
 
-        let status = ven.get_order_status(o.order_id).await.unwrap();
+        let status = ven.get_order_status(o.order_id()).await.unwrap();
         assert_eq!(status, lq_types::OrderStatus::Acknowledged);
         assert_eq!(ex.matched(), 0);
     }
@@ -326,20 +363,20 @@ mod tests {
             .await
             .unwrap();
 
-        let mut o = Order::new(
+        let o = approved(Order::new(
             Exchange::Paper,
             Symbol("BTC-USDT".into()),
             Side::Bid,
             OrderType::Limit,
             Some(dec!(100.3)),
             dec!(1.0),
-        );
-        ven.place_order(&mut o).await.unwrap();
+        ));
+        ven.place_order(&o).await.unwrap();
         ex.on_market_event(&snapshot(&Symbol("BTC-USDT".into())))
             .await
             .unwrap();
 
-        let status = ven.get_order_status(o.order_id).await.unwrap();
+        let status = ven.get_order_status(o.order_id()).await.unwrap();
         assert_eq!(status, lq_types::OrderStatus::Acknowledged);
         assert_eq!(ex.matched(), 0);
     }

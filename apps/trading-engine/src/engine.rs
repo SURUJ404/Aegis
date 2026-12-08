@@ -24,7 +24,8 @@ use lq_core::state::EngineState;
 use lq_exchange::spec::InstrumentSpec;
 use lq_execution::paper::PaperExecutionVenue;
 use lq_execution::positions::PositionManager;
-use lq_execution::venue::ExecutionVenue;
+use lq_execution::venue::{ExecutionVenue, VenueError};
+use lq_execution::{ApprovedOrder, OrderStateMachine};
 use lq_market_data::adapters::{binance, bybit, okx};
 use lq_market_data::ws_client::{run_ws, WsConfig};
 use lq_orderbook::analytics::{AnalyticsConfig, MarketStateEngine};
@@ -1248,13 +1249,20 @@ async fn place_checked(
     metrics: &Metrics,
     wal: &mut Option<WalWriter>,
 ) {
-    let mark = state
+    let Some(market) = state
         .market_state
         .get(&(ven.venue(), symbol.clone()))
-        .map(|m| m.mid)
-        .unwrap_or(price);
+        .map(|m| m.clone())
+    else {
+        tracing::warn!(
+            venue = %ven.venue(),
+            symbol = %symbol,
+            "no market state; refusing to submit order"
+        );
+        return;
+    };
 
-    let mut order = Order::new(
+    let order = Order::new(
         ven.venue(),
         symbol.clone(),
         side,
@@ -1263,62 +1271,85 @@ async fn place_checked(
         qty,
     );
     let risk_start = Instant::now();
-    match risk.validate_order_at(&order, mark, now) {
-        RiskDecision::Allow => {
-            place(ven, &mut order, state, metrics, now, wal).await;
+    match risk.approve_order_at(order, &market, now) {
+        Ok(approved) => {
+            place(ven, &approved, state, metrics, now, wal).await;
         }
-        RiskDecision::Reduce { qty, .. } => {
-            if qty > lq_types::Qty::ZERO {
-                order.quantity = qty;
-                place(ven, &mut order, state, metrics, now, wal).await;
-            }
-        }
-        RiskDecision::Reject(reason) => {
+        Err(RiskDecision::Reject(reason)) | Err(RiskDecision::Halt(reason)) => {
             tracing::debug!(code = ?reason.code, detail = %reason.detail, "risk reject");
         }
-        RiskDecision::Halt(reason) => {
-            tracing::error!(detail = %reason.detail, "risk halt");
+        Err(RiskDecision::Reduce { reason, .. }) => {
+            // The gate reduces internally; this arm is unreachable but keeps
+            // the match exhaustive.
+            tracing::debug!(code = ?reason.code, "risk reduce without capability");
         }
+        Err(RiskDecision::Allow) => {}
     }
     record_stage(metrics, LatencyStage::RiskValidation, risk_start, now);
 }
 
 async fn place(
     ven: &PaperExecutionVenue,
-    order: &mut Order,
+    approved: &ApprovedOrder,
     state: &EngineState,
     metrics: &Metrics,
     now: TimestampMs,
     wal: &mut Option<WalWriter>,
 ) {
     let submit_start = Instant::now();
-    state.orders.insert(order.order_id, order.clone());
-    match ven.place_order(order).await {
+    let approved_order = approved.order();
+    let mut projected = approved_order.clone();
+    if OrderStateMachine::transition(projected.status, OrderStatus::Submitted).is_ok() {
+        projected.status = OrderStatus::Submitted;
+    }
+    state.orders.insert(projected.order_id, projected);
+
+    match ven.place_order(approved).await {
         Ok(placement) => {
             if placement.status == OrderStatus::Rejected {
-                tracing::warn!(order = %order.order_id, "venue rejected order");
+                state.set_order_status(approved_order.order_id, OrderStatus::Rejected);
+                tracing::warn!(order = %approved_order.order_id, "venue rejected order");
             } else {
                 // Accepted: sequence it. Rejected placements never enter the
                 // log (the venue refused them outright).
                 wal_append(
                     wal,
-                    MarketId::new(order.venue, order.symbol.clone()),
+                    MarketId::new(approved_order.venue, approved_order.symbol.clone()),
                     now.as_u64(),
                     EntryPayload::PlaceOrder(PlaceOrderCmd {
-                        order_id: order.order_id,
-                        client_order_id: order.client_order_id.clone(),
-                        side: order.side,
-                        order_type: order.order_type,
-                        price: order.price,
-                        quantity: order.quantity,
-                        time_in_force: order.time_in_force,
+                        order_id: approved_order.order_id,
+                        client_order_id: approved_order.client_order_id.clone(),
+                        side: approved_order.side,
+                        order_type: approved_order.order_type,
+                        price: approved_order.price,
+                        quantity: approved_order.quantity,
+                        time_in_force: approved_order.time_in_force,
                         ..Default::default()
                     }),
                 );
             }
         }
+        Err(VenueError::Rejected(reason)) => {
+            state.set_order_status(approved_order.order_id, OrderStatus::Rejected);
+            tracing::warn!(
+                order = %approved_order.order_id,
+                %reason,
+                "venue rejected order"
+            );
+        }
+        Err(VenueError::Timeout) => {
+            // The venue may still have accepted the order. Do not retry until
+            // reconciliation by client_order_id confirms the outcome.
+            state.set_order_status(approved_order.order_id, OrderStatus::Unknown);
+            tracing::warn!(
+                order = %approved_order.order_id,
+                client_order_id = %approved_order.client_order_id,
+                "submit timed out; order marked unknown for reconciliation"
+            );
+        }
         Err(e) => {
-            tracing::warn!(order = %order.order_id, err = %e, "order placement failed");
+            state.set_order_status(approved_order.order_id, OrderStatus::Failed);
+            tracing::warn!(order = %approved_order.order_id, err = %e, "order placement failed");
         }
     }
     record_stage(metrics, LatencyStage::ExecutionSubmit, submit_start, now);

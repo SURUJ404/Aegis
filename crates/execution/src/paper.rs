@@ -31,6 +31,7 @@ use uuid::Uuid;
 
 use crate::state_machine::OrderStateMachine;
 use crate::venue::{ExecutionVenue, OrderPlacement, VenueError};
+use lq_risk::ApprovedOrder;
 
 /// Provider of the current touch (best bid, best ask) for a symbol. Used to
 /// price market/taker orders. In the paper exchange this reads the simulated
@@ -277,7 +278,8 @@ impl ExecutionVenue for PaperExecutionVenue {
         self.venue
     }
 
-    async fn place_order(&self, order: &mut Order) -> Result<OrderPlacement, VenueError> {
+    async fn place_order(&self, approved: &ApprovedOrder) -> Result<OrderPlacement, VenueError> {
+        let order = approved.order();
         if order.quantity <= Qty::ZERO {
             return Err(VenueError::Invalid("quantity must be positive".into()));
         }
@@ -291,7 +293,6 @@ impl ExecutionVenue for PaperExecutionVenue {
         // Simulated venue rejection.
         if self.rng.lock().gen_range(0.0..1.0) < self.cfg.reject_prob {
             self.rejects.fetch_add(1, AtomicOrdering::Relaxed);
-            order.status = OrderStatus::Rejected;
             if self.publish {
                 let _ = self.bus.execution().try_publish(ExecutionEvent::Rejected {
                     order_id: order.order_id,
@@ -355,13 +356,7 @@ impl ExecutionVenue for PaperExecutionVenue {
                 let _ = self.bus.execution().try_publish(ExecutionEvent::Fill(fill));
             }
             let status = po.order.status;
-            let filled_qty = po.order.filled_quantity;
-            let avg_price = po.order.avg_fill_price;
             self.orders.lock().insert(order.order_id, po);
-            order.venue_order_id = venue_order_id.clone();
-            order.status = status;
-            order.filled_quantity = filled_qty;
-            order.avg_fill_price = avg_price;
             return Ok(OrderPlacement {
                 venue_order_id,
                 status,
@@ -387,8 +382,6 @@ impl ExecutionVenue for PaperExecutionVenue {
 
         let status = po.order.status;
         self.orders.lock().insert(order.order_id, po);
-        order.venue_order_id = venue_order_id.clone();
-        order.status = status;
         Ok(OrderPlacement {
             venue_order_id,
             status,
@@ -469,7 +462,8 @@ impl ExecutionVenue for PaperExecutionVenue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lq_core::config::PaperSimConfig;
+    use lq_core::config::{PaperSimConfig, RiskConfig};
+    use lq_core::models::{MarketRegime, MarketState};
     use rust_decimal_macros::dec;
 
     fn cfg() -> PaperSimConfig {
@@ -482,19 +476,57 @@ mod tests {
         }
     }
 
+    /// Mint a real risk capability for venue-level tests.
+    fn approved(order: Order) -> ApprovedOrder {
+        let cfg = RiskConfig {
+            max_position_qty: dec!(1_000_000),
+            max_order_qty: dec!(1_000_000),
+            max_notional: dec!(1_000_000_000),
+            max_exposure_per_venue: dec!(1_000_000_000),
+            max_order_rate_per_sec: 1_000_000.0,
+            ..RiskConfig::default()
+        };
+        let risk = lq_risk::RiskEngine::new(cfg, lq_core::state::EngineState::new());
+        let market = MarketState {
+            venue: order.venue,
+            symbol: order.symbol.clone(),
+            event_ts: TimestampMs::now(),
+            best_bid: dec!(99.0),
+            best_ask: dec!(101.0),
+            mid: dec!(100.0),
+            spread: dec!(2.0),
+            spread_bps: 200.0,
+            orderbook_imbalance: 0.0,
+            microprice: dec!(100.0),
+            vwap: dec!(100.0),
+            depth_bid: dec!(10.0),
+            depth_ask: dec!(10.0),
+            num_bid_levels: 10,
+            num_ask_levels: 10,
+            buy_volume: dec!(0.0),
+            sell_volume: dec!(0.0),
+            trade_intensity: 0.0,
+            realized_volatility: 0.0,
+            price_impact_estimate: 0.0,
+            regime: MarketRegime::Normal,
+            stale: false,
+        };
+        risk.approve_order(order, &market).unwrap()
+    }
+
     #[tokio::test]
     async fn resting_limit_order_acks() {
         let bus = Arc::new(EventBus::new());
         let venue = PaperExecutionVenue::with_seed(Exchange::Paper, cfg(), bus.clone(), 1, false);
-        let mut o = Order::new(
+        let o = approved(Order::new(
             Exchange::Paper,
             Symbol("BTC-USDT".into()),
             Side::Bid,
             OrderType::Limit,
             Some(dec!(100.0)),
             dec!(0.1),
-        );
-        let placement = venue.place_order(&mut o).await.unwrap();
+        ));
+        let placement = venue.place_order(&o).await.unwrap();
         assert_eq!(placement.status, OrderStatus::Acknowledged);
         assert_eq!(venue.working_order_ids().len(), 1);
     }
@@ -504,18 +536,20 @@ mod tests {
         let bus = Arc::new(EventBus::new());
         let venue = PaperExecutionVenue::with_seed(Exchange::Paper, cfg(), bus.clone(), 1, false)
             .with_price_provider(Arc::new(|_| Some((dec!(99.0), dec!(101.0)))));
-        let mut o = Order::new(
+        let o = approved(Order::new(
             Exchange::Paper,
             Symbol("BTC-USDT".into()),
             Side::Bid,
             OrderType::Market,
             None,
             dec!(0.1),
-        );
-        let placement = venue.place_order(&mut o).await.unwrap();
+        ));
+        let id = o.order_id();
+        let placement = venue.place_order(&o).await.unwrap();
         assert_eq!(placement.status, OrderStatus::Filled);
         // Slippage: fill at ask * (1 + 1bp) = 101 * 1.0001 = 101.0101
-        assert_eq!(o.avg_fill_price, Some(dec!(101.0101)));
+        let snapshot = venue.order_snapshot(id).unwrap();
+        assert_eq!(snapshot.avg_fill_price, Some(dec!(101.0101)));
         assert_eq!(venue.working_order_ids().len(), 0);
     }
 
@@ -525,35 +559,35 @@ mod tests {
         let mut c = cfg();
         c.reject_prob = 1.0;
         let venue = PaperExecutionVenue::with_seed(Exchange::Paper, c, bus.clone(), 1, false);
-        let mut o = Order::new(
+        let o = approved(Order::new(
             Exchange::Paper,
             Symbol("BTC-USDT".into()),
             Side::Bid,
             OrderType::Limit,
             Some(dec!(100.0)),
             dec!(0.1),
-        );
-        let err = venue.place_order(&mut o).await.unwrap_err();
+        ));
+        let err = venue.place_order(&o).await.unwrap_err();
         assert!(matches!(err, VenueError::Rejected(_)));
-        assert_eq!(o.status, OrderStatus::Rejected);
     }
 
     #[tokio::test]
     async fn cancel_working_order() {
         let bus = Arc::new(EventBus::new());
         let venue = PaperExecutionVenue::with_seed(Exchange::Paper, cfg(), bus.clone(), 1, false);
-        let mut o = Order::new(
+        let o = approved(Order::new(
             Exchange::Paper,
             Symbol("BTC-USDT".into()),
             Side::Bid,
             OrderType::Limit,
             Some(dec!(100.0)),
             dec!(0.1),
-        );
-        venue.place_order(&mut o).await.unwrap();
-        venue.cancel_order(o.order_id).await.unwrap();
+        ));
+        let id = o.order_id();
+        venue.place_order(&o).await.unwrap();
+        venue.cancel_order(id).await.unwrap();
         assert_eq!(
-            venue.get_order_status(o.order_id).await.unwrap(),
+            venue.get_order_status(id).await.unwrap(),
             OrderStatus::Cancelled
         );
         assert_eq!(venue.working_order_ids().len(), 0);
@@ -563,29 +597,30 @@ mod tests {
     async fn report_fill_updates_order() {
         let bus = Arc::new(EventBus::new());
         let venue = PaperExecutionVenue::with_seed(Exchange::Paper, cfg(), bus.clone(), 1, false);
-        let mut o = Order::new(
+        let o = approved(Order::new(
             Exchange::Paper,
             Symbol("BTC-USDT".into()),
             Side::Bid,
             OrderType::Limit,
             Some(dec!(100.0)),
             dec!(0.1),
-        );
-        venue.place_order(&mut o).await.unwrap();
+        ));
+        let id = o.order_id();
+        venue.place_order(&o).await.unwrap();
         venue
-            .report_fill(o.order_id, dec!(100.0), dec!(0.04), false)
+            .report_fill(id, dec!(100.0), dec!(0.04), false)
             .await
             .unwrap();
         assert_eq!(
-            venue.get_order_status(o.order_id).await.unwrap(),
+            venue.get_order_status(id).await.unwrap(),
             OrderStatus::PartiallyFilled
         );
         venue
-            .report_fill(o.order_id, dec!(100.0), dec!(0.06), false)
+            .report_fill(id, dec!(100.0), dec!(0.06), false)
             .await
             .unwrap();
         assert_eq!(
-            venue.get_order_status(o.order_id).await.unwrap(),
+            venue.get_order_status(id).await.unwrap(),
             OrderStatus::Filled
         );
     }

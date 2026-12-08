@@ -2478,6 +2478,7 @@ dependencies = [
  "futures-util",
  "lq-core",
  "lq-gateway",
+ "lq-risk",
  "lq-types",
  "parking_lot",
  "rand 0.8.8",
@@ -2674,6 +2675,7 @@ dependencies = [
  "rust_decimal_macros",
  "thiserror 2.0.21",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -2708,6 +2710,7 @@ dependencies = [
  "lq-exchange",
  "lq-execution",
  "lq-orderbook",
+ "lq-risk",
  "lq-types",
  "parking_lot",
  "rand 0.8.8",

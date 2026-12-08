@@ -12,3 +12,6 @@ pub use paper::PaperExecutionVenue;
 pub use positions::PositionManager;
 pub use state_machine::{OrderStateMachine, StateError};
 pub use venue::{ExecutionVenue, OrderPlacement, VenueError};
+
+// Re-export the capability so downstream venues and dispatchers share one type.
+pub use lq_risk::ApprovedOrder;

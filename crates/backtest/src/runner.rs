@@ -14,6 +14,7 @@ use lq_execution::venue::{ExecutionVenue, OrderPlacement};
 use lq_orderbook::book::OrderBook;
 use lq_risk::decision::RiskDecision;
 use lq_risk::engine::RiskEngine;
+use lq_risk::ApprovedOrder;
 use lq_strategy::{MarketMakingStrategy, StrategyEngine};
 use lq_types::{Amount, Exchange, OrderType, Price, Qty, Side, Symbol, TimestampMs};
 use parking_lot::RwLock;
@@ -313,7 +314,7 @@ impl BacktestRunner {
                     // Refresh both legs: cancel leftovers first.
                     let _ = self.venue.cancel_all(Some(&intent.symbol)).await;
                     if let Some(bid) = intent.bid {
-                        let mut o = Order::new(
+                        let o = Order::new(
                             self.cfg.venue,
                             intent.symbol.clone(),
                             Side::Bid,
@@ -321,11 +322,10 @@ impl BacktestRunner {
                             Some(bid.price),
                             bid.qty,
                         );
-                        self.place_checked(&mut o, market.mid, market.event_ts)
-                            .await;
+                        self.place_checked(o, &market, market.event_ts).await;
                     }
                     if let Some(ask) = intent.ask {
-                        let mut o = Order::new(
+                        let o = Order::new(
                             self.cfg.venue,
                             intent.symbol.clone(),
                             Side::Ask,
@@ -333,15 +333,14 @@ impl BacktestRunner {
                             Some(ask.price),
                             ask.qty,
                         );
-                        self.place_checked(&mut o, market.mid, market.event_ts)
-                            .await;
+                        self.place_checked(o, &market, market.event_ts).await;
                     }
                 }
                 StrategyDecision::MarketOrder(sig) => {
                     if sig.venue != self.cfg.venue {
                         continue;
                     }
-                    let mut o = Order::new(
+                    let o = Order::new(
                         self.cfg.venue,
                         sig.symbol.clone(),
                         sig.side,
@@ -349,8 +348,7 @@ impl BacktestRunner {
                         Some(sig.price),
                         sig.qty,
                     );
-                    self.place_checked(&mut o, market.mid, market.event_ts)
-                        .await;
+                    self.place_checked(o, &market, market.event_ts).await;
                 }
                 StrategyDecision::StandDown { .. } => {
                     let _ = self.venue.cancel_all(Some(&self.cfg.symbol)).await;
@@ -360,37 +358,34 @@ impl BacktestRunner {
         }
     }
 
-    async fn place_checked(&mut self, order: &mut Order, mark: Price, now: TimestampMs) {
-        match self.risk.validate_order_at(order, mark, now) {
-            RiskDecision::Allow => {
-                self.place(order).await;
+    async fn place_checked(&mut self, order: Order, market: &MarketState, now: TimestampMs) {
+        match self.risk.approve_order_at(order, market, now) {
+            Ok(approved) => {
+                self.place(&approved).await;
             }
-            RiskDecision::Reduce { qty, .. } => {
-                if qty > Qty::ZERO {
-                    order.quantity = qty;
-                    self.place(order).await;
-                }
-            }
-            RiskDecision::Reject(r) => {
+            Err(RiskDecision::Reject(r)) | Err(RiskDecision::Halt(r)) => {
                 self.rejected += 1;
                 *self
                     .reject_breakdown
                     .entry(r.code.as_str().to_string())
                     .or_default() += 1;
-                tracing::debug!(order = %order.order_id, code = ?r.code, "risk reject");
+                tracing::debug!(code = ?r.code, "risk reject");
             }
-            RiskDecision::Halt(r) => {
+            Err(RiskDecision::Reduce { reason, .. }) => {
                 self.rejected += 1;
                 *self
                     .reject_breakdown
-                    .entry(r.code.as_str().to_string())
+                    .entry(reason.code.as_str().to_string())
                     .or_default() += 1;
+            }
+            Err(RiskDecision::Allow) => {
+                // `Allow` is never an error variant; kept for exhaustiveness.
             }
         }
     }
 
-    async fn place(&mut self, order: &mut Order) {
-        match self.venue.place_order(order).await {
+    async fn place(&mut self, approved: &ApprovedOrder) {
+        match self.venue.place_order(approved).await {
             Ok(OrderPlacement { status, .. }) => {
                 self.placed += 1;
                 if matches!(status, lq_types::OrderStatus::Rejected) {

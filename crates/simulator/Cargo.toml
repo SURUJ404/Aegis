@@ -20,5 +20,9 @@ tokio = { workspace = true }
 parking_lot = { workspace = true }
 async-trait = { workspace = true }
 uuid = { workspace = true }
+
+[dev-dependencies]
+lq-risk = { path = "../risk" }
+
 [lints]
 workspace = true

@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 lq-types = { path = "../types" }
 lq-core = { path = "../core" }
+lq-risk = { path = "../risk" }
 lq-gateway = { path = "../lq-gateway" }
 rust_decimal = { workspace = true }
 rust_decimal_macros = { workspace = true }

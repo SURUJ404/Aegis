@@ -70,6 +70,10 @@ fixed order.
 **Consequences:** new API/TUI/strategy paths cannot bypass validation. Tests must
 prove a raw order cannot reach a venue.
 
+**Implemented (Week 3):** `crates/risk/src/approval.rs` mints `ApprovedOrder`
+only inside `lq-risk`; `ExecutionVenue::place_order` takes `&ApprovedOrder`.
+Trading-engine and backtest dispatch migrated; stale/crossed gate runs first.
+
 ---
 
 ### TD-005 — The API is a read/control projection; the engine owns state
@@ -94,6 +98,10 @@ timeout is `Unknown` (the venue may have accepted it). Reconcile by
 
 **Consequences:** lifecycle and persistence must store enough identity to
 reconcile. Reconciliation is a startup and periodic activity.
+
+**Implemented (Week 3):** `OrderStatus::{RiskApproved,Unknown,Failed}`,
+`OrderStateMachine::mark_unknown/reconcile`, and trading-engine timeout handling
+that marks `Unknown` and logs `client_order_id`. Durable reconciliation is later.
 
 ---
 

@@ -56,10 +56,21 @@ impl OrderStateMachine {
             };
         }
         let legal = match from {
-            OrderStatus::Created => matches!(to, OrderStatus::Submitted | OrderStatus::Rejected),
+            OrderStatus::Created => matches!(
+                to,
+                OrderStatus::RiskApproved | OrderStatus::Submitted | OrderStatus::Rejected
+            ),
+            OrderStatus::RiskApproved => matches!(
+                to,
+                OrderStatus::Submitted | OrderStatus::Rejected | OrderStatus::Cancelled
+            ),
             OrderStatus::Submitted => matches!(
                 to,
-                OrderStatus::Acknowledged | OrderStatus::Rejected | OrderStatus::Cancelled
+                OrderStatus::Acknowledged
+                    | OrderStatus::Rejected
+                    | OrderStatus::Cancelled
+                    | OrderStatus::Unknown
+                    | OrderStatus::Failed
             ),
             OrderStatus::Acknowledged => matches!(
                 to,
@@ -69,22 +80,80 @@ impl OrderStateMachine {
                     | OrderStatus::Cancelled
                     | OrderStatus::Expired
                     | OrderStatus::Rejected
+                    | OrderStatus::Unknown
+                    | OrderStatus::Failed
             ),
             OrderStatus::PartiallyFilled => matches!(
                 to,
-                OrderStatus::Filled | OrderStatus::CancelRequested | OrderStatus::Expired
+                OrderStatus::Filled
+                    | OrderStatus::CancelRequested
+                    | OrderStatus::Expired
+                    | OrderStatus::Unknown
+                    | OrderStatus::Failed
             ),
-            OrderStatus::CancelRequested => matches!(to, OrderStatus::Cancelled),
+            OrderStatus::CancelRequested => matches!(
+                to,
+                OrderStatus::Cancelled | OrderStatus::Unknown | OrderStatus::Failed
+            ),
+            OrderStatus::Unknown => matches!(
+                to,
+                OrderStatus::Acknowledged
+                    | OrderStatus::PartiallyFilled
+                    | OrderStatus::Filled
+                    | OrderStatus::Cancelled
+                    | OrderStatus::Rejected
+                    | OrderStatus::Expired
+                    | OrderStatus::Failed
+            ),
             OrderStatus::Filled
             | OrderStatus::Cancelled
             | OrderStatus::Rejected
-            | OrderStatus::Expired => false,
+            | OrderStatus::Expired
+            | OrderStatus::Failed => false,
         };
         if legal {
             Ok(())
         } else {
             Err(StateError::IllegalTransition { from, to })
         }
+    }
+
+    /// Mark an in-flight order `Unknown` after a submit timeout. The venue may
+    /// still have accepted it, so this is deliberately *not* terminal: the
+    /// order must be reconciled by `client_order_id` before any retry.
+    pub fn mark_unknown(
+        order: &mut Order,
+        event_ts: lq_types::TimestampMs,
+    ) -> Result<(), StateError> {
+        if order.status == OrderStatus::Unknown {
+            return Ok(());
+        }
+        Self::transition(order.status, OrderStatus::Unknown)?;
+        order.status = OrderStatus::Unknown;
+        order.updated_at = event_ts;
+        Ok(())
+    }
+
+    /// Apply a venue/state observation to an order that timed out.
+    ///
+    /// Reconciliation is only legal from `Unknown`; callers must first match
+    /// the venue record by `client_order_id`. A terminal outcome ends the
+    /// ambiguity, and a live outcome returns the order to the normal flow.
+    pub fn reconcile(
+        order: &mut Order,
+        observed: OrderStatus,
+        event_ts: lq_types::TimestampMs,
+    ) -> Result<(), StateError> {
+        if order.status != OrderStatus::Unknown {
+            return Err(StateError::IllegalTransition {
+                from: order.status,
+                to: observed,
+            });
+        }
+        Self::transition(OrderStatus::Unknown, observed)?;
+        order.status = observed;
+        order.updated_at = event_ts;
+        Ok(())
     }
 
     /// Apply a fill to an order, updating status and filled quantity, and
@@ -330,5 +399,47 @@ mod tests {
             TimestampMs(2),
         );
         assert!(r.is_err());
+    }
+
+    #[test]
+    fn risk_approved_can_be_submitted() {
+        let mut o = Order::new(
+            Exchange::Paper,
+            Symbol("BTC-USDT".into()),
+            Side::Bid,
+            OrderType::Limit,
+            Some(dec!(100.0)),
+            dec!(1.0),
+        );
+        o.status = OrderStatus::RiskApproved;
+        assert!(OrderStateMachine::transition(o.status, OrderStatus::Submitted).is_ok());
+        // A capability cannot jump straight to a fill without acknowledgement.
+        assert!(OrderStateMachine::transition(o.status, OrderStatus::Filled).is_err());
+    }
+
+    #[test]
+    fn timeout_marks_unknown_then_reconciles() {
+        let mut o = Order::new(
+            Exchange::Paper,
+            Symbol("BTC-USDT".into()),
+            Side::Bid,
+            OrderType::Limit,
+            Some(dec!(100.0)),
+            dec!(1.0),
+        );
+        o.status = OrderStatus::Submitted;
+        OrderStateMachine::mark_unknown(&mut o, TimestampMs(2)).unwrap();
+        assert_eq!(o.status, OrderStatus::Unknown);
+        assert!(!o.status.is_terminal());
+
+        OrderStateMachine::reconcile(&mut o, OrderStatus::Acknowledged, TimestampMs(3)).unwrap();
+        assert_eq!(o.status, OrderStatus::Acknowledged);
+        assert_eq!(o.updated_at, TimestampMs(3));
+    }
+
+    #[test]
+    fn reconcile_only_from_unknown() {
+        let mut o = order(dec!(1.0));
+        assert!(OrderStateMachine::reconcile(&mut o, OrderStatus::Filled, TimestampMs(2)).is_err());
     }
 }

@@ -25,6 +25,8 @@ pub enum RiskCode {
     MaxPriceDeviation,
     /// Market data is stale; quoting halted.
     StaleMarket,
+    /// The book is crossed or has no usable two-sided liquidity.
+    CrossedMarket,
     /// A venue is reconnecting; orders on it are suspended until resync.
     VenueReconnecting,
     /// Order rejected because its inputs are invalid.
@@ -48,6 +50,7 @@ impl RiskCode {
             Self::MaxExposurePerVenue => "max_exposure_per_venue",
             Self::MaxPriceDeviation => "max_price_deviation",
             Self::StaleMarket => "stale_market",
+            Self::CrossedMarket => "crossed_market",
             Self::VenueReconnecting => "venue_reconnecting",
             Self::InvalidOrder => "invalid_order",
             Self::DuplicateOrder => "duplicate_order",

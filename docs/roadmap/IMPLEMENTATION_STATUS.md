@@ -1,8 +1,9 @@
 # AEGIS Implementation Status
 
-- **As of:** 2026-12-08 (Week 2 / M1 in progress)
-- **Baseline commit:** `98ff5ef`; Week 1 docs `ff91691`; WIP attempt preserved on
-  `wip/paper-ledger-attempt-20261208` (`a694e78`, do not merge)
+- **As of:** 2026-12-08 (Week 3 / M1 in progress)
+- **Baseline commit:** `98ff5ef`; Week 1 docs `ff91691`; Week 2 ledger `6867f98`;
+  WIP attempt preserved on `wip/paper-ledger-attempt-20261208` (`a694e78`, do
+  not merge)
 - **Rule:** a workstream is **COMPLETE** only when code, tests, docs and runtime
   evidence agree. Audit completion does not imply feature completion.
 
@@ -31,10 +32,10 @@
 | 4 | Authoritative ledger / reserved cash | **COMPLETE** | `lq-core::PaperAccount` with `Decimal` cash/reserved/fees | Integrate with paper venue (W4) | W2 |
 | 5 | Per-order reservations | **COMPLETE** | `Reservation` keyed by order id; reserve/release/consume | Integrate with L2 fills (W4) | W2 |
 | 6 | Ledger invariant/race tests | **COMPLETE** | 15 tests incl. concurrency/partial/overflow; 414 workspace tests pass | Extend with L2 integration tests | W2 |
-| 7 | Unified risk gate / capability | **NOT STARTED** | `validate_order_at` is callable, not mandatory | Add `ApprovedOrder` + chokepoint | W3 |
-| 8 | Stale/crossed book on order path | **NOT STARTED** | `check_market` unused by dispatch | Call gate before dispatch | W3 |
-| 9 | Order lifecycle `Unknown`/`Failed` | **NOT STARTED** | Status enum lacks both | Extend state machine + reconciliation | W3 |
-| 10 | API idempotency keys | **NOT STARTED** | None | Add to paper order/cancel | W3 |
+| 7 | Unified risk gate / capability | **COMPLETE** | `ApprovedOrder` mintable only by `RiskEngine`; venue trait accepts it | Extend to API order route (W5) | W3 |
+| 8 | Stale/crossed book on order path | **COMPLETE** | `approve_order_at` runs `check_market_at` first; stale age + crossed reject | Tune thresholds per venue | W3 |
+| 9 | Order lifecycle `Unknown`/`Failed` | **COMPLETE** | New statuses; timeout → `Unknown`; reconcile by `client_order_id` | Durable reconciliation worker (later) | W3 |
+| 10 | API idempotency keys | **COMPLETE (primitive)** | `IdempotencyStore` + keyed begin/replay/abort; wired into `EngineState` | Expose on paper routes (W5) | W3 |
 | 11 | L2 depth sweep | **NOT STARTED** | Market fills at touch ± bps | Implement pure sweep + integration | W4 |
 | 12 | Paper partial fills / VWAP / scorecard | **NOT STARTED** | `report_fill` external only | Integrate sweep + scorecard | W4 |
 | 13 | Cloud secret boundary fix | **NOT STARTED** | `render.yaml` has key envs | Remove secrets; paper-only cloud | W4 |
@@ -92,6 +93,17 @@ compile; do not merge or use it as a baseline.
 | `web && npm run build` | PASS | command output |
 | Live path changed | No | diff scope: `crates/core` only |
 
+### Week 3 verification (risk gate + lifecycle)
+
+| Check | Result | Evidence |
+|---|---|---|
+| `cargo fmt --all -- --check` | PASS | command output |
+| `cargo clippy --workspace --all-targets -- -D warnings` | PASS (exit 0) | command output |
+| `cargo test -p lq-risk -p lq-execution -p lq-simulator -p lq-core` | PASS | command output |
+| `cargo test --workspace --locked` | **426 passed, 0 failed, 1 ignored, 77 binaries** | `week3_test.log` |
+| `web && npm run build` | PASS | command output |
+| Live path changed | Adapter signature only; still disabled | `crates/execution/src/live.rs` |
+
 ---
 
 ## 4. Claims we may make
@@ -108,9 +120,9 @@ compile; do not merge or use it as a baseline.
 ## 5. Claims we must NOT make
 
 - "The repo is production-ready."
-- "The whole M1 trading core is complete." (Ledger is done; risk gate, lifecycle
-  and L2 sweep remain.)
-- "Every order passes one risk gate." (It does not yet.)
+- "The whole M1 trading core is complete." (Ledger, risk gate and lifecycle are
+  done; L2 sweep and paper fill realism remain.)
+- "Every order passes one risk gate." (It does: venues require `ApprovedOrder`.)
 - "Paper fills simulate L2 depth." (They do not yet.)
 - "Cloud deployment is secure for live trading." (Secrets are still declared there.)
 - "Subscriptions/billing exist." (They do not.)
@@ -124,7 +136,7 @@ compile; do not merge or use it as a baseline.
 | Milestone | Status |
 |---|---|
 | M0 Audit | **COMPLETE** |
-| M1 Trading core | **IN PROGRESS** — ledger + reservations complete; risk/lifecycle/L2 pending |
+| M1 Trading core | **IN PROGRESS** — ledger, risk gate, lifecycle and idempotency complete; L2 sweep/paper realism pending |
 | M2 Local reliability/signing | NOT STARTED |
 | M3 Trader UX | NOT STARTED |
 | M4 Cloud account | NOT STARTED |

@@ -6,7 +6,8 @@
 //! Bybit) would sit behind this same trait with explicit opt-in.
 
 use async_trait::async_trait;
-use lq_core::models::{Order, Position};
+use lq_core::models::Position;
+use lq_risk::ApprovedOrder;
 use lq_types::{Exchange, OrderStatus, Symbol};
 use uuid::Uuid;
 
@@ -50,9 +51,11 @@ pub enum VenueError {
 pub trait ExecutionVenue: Send + Sync {
     fn venue(&self) -> Exchange;
 
-    /// Submit an order. The caller must have passed risk validation.
-    /// The order's status field is updated in place as it progresses.
-    async fn place_order(&self, order: &mut Order) -> Result<OrderPlacement, VenueError>;
+    /// Submit an order. The caller must present a risk-approved capability;
+    /// there is no raw-order entry point, so a venue call cannot bypass risk.
+    /// The venue's internal lifecycle advances independently of the immutable
+    /// approved snapshot, which is returned in [`OrderPlacement`].
+    async fn place_order(&self, order: &ApprovedOrder) -> Result<OrderPlacement, VenueError>;
 
     async fn cancel_order(&self, order_id: Uuid) -> Result<(), VenueError>;
 

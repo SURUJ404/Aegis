@@ -2,10 +2,12 @@
 
 - **Last updated:** 2026-12-08
 - **Baseline commit:** `98ff5ef` (Week 1 audit), `ff91691` (Week 1 docs)
-- **Current milestone:** M1 — Trading core (ledger foundation complete)
-- **Overall status:** Week 1 closed. Week 2 ledger foundation complete and verified.
-  Dirty working tree preserved on `wip/paper-ledger-attempt-20261208`; `main`
-  restored to a green baseline.
+- **Current milestone:** M1 — Trading core (risk gate + lifecycle complete)
+- **Overall status:** Weeks 1–3 complete and verified. Week 2 delivered the
+  `Decimal` ledger; Week 3 made the risk gate a mandatory capability boundary,
+  added stale/crossed-market enforcement, lifecycle `Unknown`/`Failed` states,
+  and an idempotency-key primitive. Dirty work remains preserved on
+  `wip/paper-ledger-attempt-20261208`; `main` is green.
 
 ---
 
@@ -190,7 +192,79 @@ idempotency keys.
 
 ## Week 3 — M1 Risk gate and lifecycle
 
-**Status:** NOT STARTED
+**Status:** ✅ COMPLETE
+**Dates:** 2026-12-08
+**Source changes:** `crates/risk` (new `approval.rs`), `crates/types/src/orders.rs`,
+`crates/execution` (venue, paper, live, state machine), `crates/backtest/src/runner.rs`,
+`apps/trading-engine/src/engine.rs`, `crates/core` (idempotency + state helpers)
+
+### Objective
+
+Make risk a capability boundary, not a helper: no venue can be called without a
+risk-approved order, and stale/crossed markets are rejected before dispatch.
+Add explicit `Unknown`/`Failed` lifecycle states with timeout reconciliation and
+a reusable idempotency primitive.
+
+### Completed
+
+- [x] Added `ApprovedOrder` in `lq-risk`, constructible only inside the risk
+  crate. The wrapped order is immutable and carries the approval mark/time.
+- [x] Added `RiskEngine::approve_order` / `approve_order_at`; the market gate runs
+  first, then order limits. `Reduce` yields a capability at the reduced quantity.
+- [x] Changed `ExecutionVenue::place_order` to accept `&ApprovedOrder`. Raw
+  `&mut Order` dispatch no longer exists, so every venue call crosses the gate.
+- [x] Added mandatory stale enforcement: `stale` flag, `Stale` regime, or a
+  snapshot older than `stale_market_ms` is rejected.
+- [x] Added crossed-book rejection (`best_bid >= best_ask`) with
+  `RiskCode::CrossedMarket`.
+- [x] Updated paper, live and backtest dispatch paths to the capability; both
+  production order paths now refuse orders when no market state exists.
+- [x] Added `OrderStatus::RiskApproved`, `Unknown`, `Failed` and updated
+  `is_terminal` (`Unknown` is explicitly recoverable).
+- [x] Extended the state machine: `RiskApproved → Submitted`, timeouts →
+  `Unknown`, and reconciliation from `Unknown` only.
+- [x] Trading-engine submit timeout now marks the order `Unknown` and logs the
+  `client_order_id` for reconciliation instead of treating it as failed.
+- [x] Added `EngineState::find_order_by_client_order_id` and public
+  `set_order_status[_at]` for reconciliation.
+- [x] Added `IdempotencyKey`, `IdempotencyStore` and `IdempotencyOutcome`
+  (first/in-flight/replay/abort) and wired the store into `EngineState` for the
+  Week 5 paper order/cancel routes.
+
+### Evidence
+
+| Command | Result |
+|---|---|
+| `cargo fmt --all -- --check` | PASS |
+| `cargo clippy --workspace --all-targets -- -D warnings` | PASS (exit 0) |
+| `cargo test -p lq-risk -p lq-execution -p lq-simulator -p lq-core` | PASS |
+| `cargo test --workspace --locked` | **426 passed, 0 failed, 1 ignored, 77 binaries** |
+| `web && npm run build` | PASS |
+| Live adapter behavior | Capability-only; still disabled by default |
+
+### Invariants now covered by tests
+
+- A capability carries `RiskApproved`, the approved quantity and the mark.
+- `Reduce` is applied before the capability is minted.
+- Stale (flag, regime, or age) and crossed markets yield no capability.
+- `RiskApproved` cannot skip directly to `Filled`.
+- Timeout → `Unknown → Acknowledged` reconciliation; reconciliation from any
+  non-`Unknown` state is rejected.
+- Idempotency: first claim wins, duplicates see in-flight, completed results
+  replay, aborts allow retry, duplicate completion keeps the first result.
+- `Unknown` is not terminal; `Failed` is.
+
+### Live-trading impact
+
+- The live adapter was adapted to the capability signature only; it remains
+  opt-in and disabled by default.
+- No exchange/Solana credentials or live flags were changed.
+- No signing or mainnet path was enabled.
+
+### Next week (Week 4)
+
+L2 depth sweep and realistic paper fills (partial fills/VWAP), the cloud secret
+boundary fix, and API auth/CORS/metrics hardening.
 
 ---
 

@@ -68,10 +68,10 @@ Run from a clean branch; paste results into the weekly progress entry.
 - [x] Ledger with `Decimal`, reservations by order ID
 - [x] Invariant tests: exact balance, over-reservation, duplicate release,
   partial fill, cancel/fill race, overflow/negative
-- [ ] `ApprovedOrder` capability; no venue call without it
-- [ ] Stale/crossed market rejected before dispatch
-- [ ] `RiskApproved`/`Failed`/`Unknown` states + timeout reconciliation
-- [ ] API idempotency keys
+- [x] `ApprovedOrder` capability; no venue call without it
+- [x] Stale/crossed market rejected before dispatch
+- [x] `RiskApproved`/`Failed`/`Unknown` states + timeout reconciliation
+- [x] Idempotency-key primitive (API route wiring in W5)
 - [ ] L2 sweep test matrix green
 - [ ] Paper partial fills + reservation consumption
 - [ ] Full CI green

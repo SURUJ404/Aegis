@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::event::ExecutionEvent;
+use crate::idempotency::IdempotencyStore;
 use crate::models::{Execution, Inventory, MarketState, Order, Position};
 
 /// Latest engine hot-path latency percentiles, in nanoseconds. Published by the
@@ -315,6 +316,8 @@ pub struct EngineState {
     pub paper_account: Arc<RwLock<PaperAccount>>,
     /// True when the engine is running in paper/demo execution mode.
     pub demo_mode: Arc<AtomicBool>,
+    /// Idempotency registry for order/cancel command ingress.
+    pub idempotency: Arc<IdempotencyStore>,
     pub strategy_running: Arc<AtomicBool>,
     pub started_at: TimestampMs,
 }
@@ -331,6 +334,7 @@ impl EngineState {
             latency: Arc::new(RwLock::new(LatencySnapshot::default())),
             paper_account: Arc::new(RwLock::new(PaperAccount::default())),
             demo_mode: Arc::new(AtomicBool::new(false)),
+            idempotency: Arc::new(IdempotencyStore::new()),
             strategy_running: Arc::new(AtomicBool::new(false)),
             started_at: TimestampMs::now(),
         }
@@ -436,12 +440,27 @@ impl EngineState {
         }
     }
 
-    fn set_order_status(&self, order_id: Uuid, status: OrderStatus) {
+    /// Overwrite an order's projected status (used by dispatch/reconciliation).
+    pub fn set_order_status(&self, order_id: Uuid, status: OrderStatus) {
+        self.set_order_status_at(order_id, status, TimestampMs::now());
+    }
+
+    /// Status update with an explicit event timestamp.
+    pub fn set_order_status_at(&self, order_id: Uuid, status: OrderStatus, at: TimestampMs) {
         let Some(mut order) = self.orders.get_mut(&order_id) else {
             return;
         };
         order.status = status;
-        order.updated_at = TimestampMs::now();
+        order.updated_at = at;
+    }
+
+    /// Locate an order by its client-supplied id. Used to reconcile orders
+    /// whose submit timed out and whose venue id is therefore unknown.
+    pub fn find_order_by_client_order_id(&self, client_order_id: &str) -> Option<Order> {
+        self.orders
+            .iter()
+            .find(|o| o.client_order_id == client_order_id)
+            .map(|o| o.clone())
     }
 }
 

@@ -20,7 +20,7 @@ use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
 use lq_core::bus::EventBus;
 use lq_core::event::ExecutionEvent;
-use lq_core::models::{FillEvent, Order, Position};
+use lq_core::models::{FillEvent, Position};
 use lq_gateway::OrderSigner;
 use lq_types::{Exchange, OrderStatus, Price, Qty, Side, Symbol, TimestampMs};
 use serde::{Deserialize, Serialize};
@@ -30,6 +30,7 @@ use tokio_tungstenite::{connect_async, tungstenite::Message};
 use uuid::Uuid;
 
 use crate::venue::{ExecutionVenue, OrderPlacement, VenueError};
+use lq_risk::ApprovedOrder;
 
 /// A placement request handed to the writer task.
 #[derive(Debug, Clone)]
@@ -830,7 +831,8 @@ impl ExecutionVenue for LiveCexVenue {
         self.cfg.venue
     }
 
-    async fn place_order(&self, order: &mut Order) -> Result<OrderPlacement, VenueError> {
+    async fn place_order(&self, approved: &ApprovedOrder) -> Result<OrderPlacement, VenueError> {
+        let order = approved.order();
         if order.side != Side::Bid && order.side != Side::Ask {
             return Err(VenueError::Invalid("invalid side".into()));
         }
@@ -872,8 +874,6 @@ impl ExecutionVenue for LiveCexVenue {
             }
             return Err(error);
         }
-        order.status = OrderStatus::Submitted;
-        order.updated_at = TimestampMs::now();
         Ok(OrderPlacement {
             venue_order_id: String::new(),
             status: OrderStatus::Submitted,
@@ -948,6 +948,8 @@ impl LiveCexVenue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lq_core::models::Order;
+    use rust_decimal_macros::dec;
 
     fn venue(capacity: usize) -> (Arc<LiveCexVenue>, mpsc::Receiver<LiveCommand>) {
         let signer = Arc::new(OrderSigner::from_hmac_secret("test-secret"));
@@ -967,22 +969,62 @@ mod tests {
         )
     }
 
+    fn approved(order: Order) -> ApprovedOrder {
+        let cfg = lq_core::config::RiskConfig {
+            max_position_qty: dec!(1_000_000),
+            max_order_qty: dec!(1_000_000),
+            max_notional: dec!(1_000_000_000),
+            max_exposure_per_venue: dec!(1_000_000_000),
+            max_order_rate_per_sec: 1_000_000.0,
+            ..Default::default()
+        };
+        let risk = lq_risk::RiskEngine::new(cfg, lq_core::state::EngineState::new());
+        let market = lq_core::models::MarketState {
+            venue: order.venue,
+            symbol: order.symbol.clone(),
+            event_ts: TimestampMs::now(),
+            best_bid: dec!(99.0),
+            best_ask: dec!(101.0),
+            mid: dec!(100.0),
+            spread: dec!(2.0),
+            spread_bps: 200.0,
+            orderbook_imbalance: 0.0,
+            microprice: dec!(100.0),
+            vwap: dec!(100.0),
+            depth_bid: dec!(10.0),
+            depth_ask: dec!(10.0),
+            num_bid_levels: 10,
+            num_ask_levels: 10,
+            buy_volume: dec!(0.0),
+            sell_volume: dec!(0.0),
+            trade_intensity: 0.0,
+            realized_volatility: 0.0,
+            price_impact_estimate: 0.0,
+            regime: lq_core::models::MarketRegime::Normal,
+            stale: false,
+        };
+        risk.approve_order(order, &market).unwrap()
+    }
+
     #[tokio::test]
     async fn place_order_never_awaits_the_wire() {
         let (v, _rx) = venue(8);
-        let mut o = order();
-        let placement = v.place_order(&mut o).await.unwrap();
+        let o = approved(order());
+        let placement = v.place_order(&o).await.unwrap();
         assert_eq!(placement.status, OrderStatus::Submitted);
-        assert_eq!(o.status, OrderStatus::Submitted);
+        assert_eq!(
+            v.get_order_status(o.order_id()).await.unwrap(),
+            OrderStatus::Submitted
+        );
     }
 
     #[tokio::test]
     async fn bounded_queue_reports_backpressure_not_blocking() {
         let (v, _rx) = venue(1);
-        let mut a = order();
-        v.place_order(&mut a).await.unwrap();
-        let mut b = order();
-        let err = v.place_order(&mut b).await.unwrap_err();
+        let a = approved(order());
+        v.place_order(&a).await.unwrap();
+        let b = approved(order());
+        let err = v.place_order(&b).await.unwrap_err();
         assert!(matches!(err, VenueError::RateLimited));
     }
 

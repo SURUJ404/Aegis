@@ -11,10 +11,11 @@ use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use lq_core::config::RiskConfig;
 use lq_core::models::{MarketState, Order};
 use lq_core::state::EngineState;
-use lq_types::{Exchange, TimestampMs};
+use lq_types::{Exchange, OrderStatus, Price, TimestampMs};
 use parking_lot::Mutex;
 use rust_decimal::Decimal;
 
+use crate::approval::ApprovedOrder;
 use crate::decision::{RiskCode, RiskDecision, RiskReason};
 
 /// The risk engine. Thread-safe: shared behind `Arc` in the engine.
@@ -253,17 +254,95 @@ impl RiskEngine {
         RiskDecision::Allow
     }
 
-    /// Check whether a market state is safe to quote against.
+    /// Run the market gate and the order gate, returning a capability that is
+    /// required to dispatch an order. Uses the wall clock; backtests should
+    /// call [`approve_order_at`](Self::approve_order_at) with market time.
+    pub fn approve_order(
+        &self,
+        order: Order,
+        market: &MarketState,
+    ) -> Result<ApprovedOrder, RiskDecision> {
+        self.approve_order_at(order, market, TimestampMs::now())
+    }
+
+    /// Capability-producing risk gate.
+    ///
+    /// Market validation (stale/crossed) is mandatory and runs before the
+    /// order-limit checks. A `Reduce` verdict yields a capability for the
+    /// reduced quantity; `Reject`/`Halt` yield the reason and no capability.
+    pub fn approve_order_at(
+        &self,
+        mut order: Order,
+        market: &MarketState,
+        now: TimestampMs,
+    ) -> Result<ApprovedOrder, RiskDecision> {
+        if let RiskDecision::Reject(reason) | RiskDecision::Halt(reason) =
+            self.check_market_at(market, now)
+        {
+            return Err(RiskDecision::Reject(reason));
+        }
+
+        match self.validate_order_at(&order, market.mid, now) {
+            RiskDecision::Allow => {
+                order.status = OrderStatus::RiskApproved;
+                Ok(ApprovedOrder::new(order, market.mid, now))
+            }
+            RiskDecision::Reduce { qty, .. } => {
+                if qty <= lq_types::Qty::ZERO {
+                    self.record_reject(RiskCode::MaxOrderSize);
+                    return Err(RiskDecision::Reject(RiskReason::new(
+                        RiskCode::MaxOrderSize,
+                        "reduced quantity is not positive",
+                    )));
+                }
+                order.quantity = qty;
+                order.status = OrderStatus::RiskApproved;
+                Ok(ApprovedOrder::new(order, market.mid, now))
+            }
+            other => Err(other),
+        }
+    }
+
+    /// Check whether a market state is safe to quote against, using the wall
+    /// clock to age the snapshot.
     pub fn check_market(&self, state: &MarketState) -> RiskDecision {
-        if state.stale {
+        self.check_market_at(state, TimestampMs::now())
+    }
+
+    /// Stale/crossed market gate with an explicit "now".
+    pub fn check_market_at(&self, state: &MarketState, now: TimestampMs) -> RiskDecision {
+        let age_ms = now.as_u64().saturating_sub(state.event_ts.as_u64());
+        if state.stale
+            || state.regime == lq_core::models::MarketRegime::Stale
+            || age_ms > self.cfg.stale_market_ms
+        {
             if self.cfg.kill_switch_on_stale {
                 self.set_kill_switch(true, format!("market stale for {}", state.symbol));
             }
+            self.record_reject(RiskCode::StaleMarket);
             return RiskDecision::Reject(RiskReason::new(
                 RiskCode::StaleMarket,
-                format!("market for {} stale", state.symbol),
+                format!(
+                    "market for {} stale (age {age_ms}ms, stale flag {}, regime {:?})",
+                    state.symbol, state.stale, state.regime
+                ),
             ));
         }
+
+        if state.best_bid > Price::ZERO
+            && state.best_ask > Price::ZERO
+            && state.best_bid >= state.best_ask
+        {
+            self.record_reject(RiskCode::CrossedMarket);
+            return RiskDecision::Reject(RiskReason::new(
+                RiskCode::CrossedMarket,
+                format!(
+                    "market for {} crossed: bid {} >= ask {}",
+                    state.symbol, state.best_bid, state.best_ask
+                ),
+            ));
+        }
+
         RiskDecision::Allow
     }
 
@@ -443,5 +522,83 @@ mod tests {
     #[test]
     fn unknown_symbol_helper() {
         let _: Symbol = "ETH-USDT".parse().unwrap();
+    }
+
+    fn market(bid: Price, ask: Price, event_ts: TimestampMs) -> MarketState {
+        MarketState {
+            venue: Exchange::Paper,
+            symbol: Symbol("BTC-USDT".into()),
+            event_ts,
+            best_bid: bid,
+            best_ask: ask,
+            mid: (bid + ask) / Decimal::from(2),
+            spread: ask - bid,
+            spread_bps: 0.0,
+            orderbook_imbalance: 0.0,
+            microprice: (bid + ask) / Decimal::from(2),
+            vwap: (bid + ask) / Decimal::from(2),
+            depth_bid: dec!(10.0),
+            depth_ask: dec!(10.0),
+            num_bid_levels: 10,
+            num_ask_levels: 10,
+            buy_volume: dec!(0.0),
+            sell_volume: dec!(0.0),
+            trade_intensity: 0.0,
+            realized_volatility: 0.0,
+            price_impact_estimate: 0.0,
+            regime: lq_core::models::MarketRegime::Normal,
+            stale: false,
+        }
+    }
+
+    #[test]
+    fn approve_mints_capability_with_risk_approved_status() {
+        let (risk, _) = engine(None);
+        let o = order(Side::Bid, dec!(100.0), dec!(0.1));
+        let m = market(dec!(99.0), dec!(101.0), TimestampMs(1));
+        let approved = risk.approve_order_at(o, &m, TimestampMs(1)).unwrap();
+        assert_eq!(approved.order().status, OrderStatus::RiskApproved);
+        assert_eq!(approved.order().quantity, dec!(0.1));
+        assert_eq!(approved.mark(), dec!(100.0));
+    }
+
+    #[test]
+    fn approve_reduces_quantity_before_minting_capability() {
+        let (risk, _) = engine(None);
+        let o = order(Side::Bid, dec!(100.0), dec!(0.7));
+        let m = market(dec!(99.0), dec!(101.0), TimestampMs(1));
+        let approved = risk.approve_order_at(o, &m, TimestampMs(1)).unwrap();
+        assert_eq!(approved.order().quantity, dec!(0.5));
+        assert_eq!(approved.order().status, OrderStatus::RiskApproved);
+    }
+
+    #[test]
+    fn approve_rejects_stale_market() {
+        let (risk, _) = engine(Some(RiskConfig {
+            kill_switch_on_stale: false,
+            stale_market_ms: 100,
+            ..RiskConfig::default()
+        }));
+        let o = order(Side::Bid, dec!(100.0), dec!(0.1));
+        let m = market(dec!(99.0), dec!(101.0), TimestampMs(1));
+        // 1ms snapshot viewed 1s later is stale.
+        match risk.approve_order_at(o, &m, TimestampMs(1_001)) {
+            Err(RiskDecision::Reject(r)) => assert_eq!(r.code, RiskCode::StaleMarket),
+            other => panic!("expected stale reject, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn approve_rejects_crossed_market() {
+        let (risk, _) = engine(Some(RiskConfig {
+            kill_switch_on_stale: false,
+            ..RiskConfig::default()
+        }));
+        let o = order(Side::Bid, dec!(100.0), dec!(0.1));
+        let m = market(dec!(101.0), dec!(100.0), TimestampMs(1));
+        match risk.approve_order_at(o, &m, TimestampMs(1)) {
+            Err(RiskDecision::Reject(r)) => assert_eq!(r.code, RiskCode::CrossedMarket),
+            other => panic!("expected crossed reject, got {other:?}"),
+        }
     }
 }
